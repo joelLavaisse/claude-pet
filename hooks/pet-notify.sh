@@ -14,8 +14,20 @@
 state="${1:-}"
 [ -n "$state" ] && [ -n "${PET_URL:-}" ] || exit 0
 
-# Consumir el JSON del hook para no dejar a Claude Code esperando en el pipe.
-[ -t 0 ] || cat >/dev/null 2>&1
+# Leer el JSON del hook (tambien evita dejar a Claude Code esperando en el pipe).
+payload=""
+[ -t 0 ] || payload=$(cat 2>/dev/null)
+
+# Una pregunta al usuario (AskUserQuestion) es "te necesito", no "trabajando".
+# PreToolUse se dispara justo antes de mostrarla; Notification llega varios segundos tarde.
+if [ "$state" = "working" ] && [ -n "$payload" ]; then
+  compact=$(printf '%s' "$payload" | head -c 4096 | tr -d ' \n\r\t')
+  case "$compact" in
+    *'"hook_event_name":"PreToolUse"'*) case "$compact" in
+        *'"tool_name":"AskUserQuestion"'*) state="waiting" ;;
+      esac ;;
+  esac
+fi
 
 cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/pet-notify"
 mkdir -p "$cache_dir" 2>/dev/null || exit 0

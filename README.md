@@ -56,11 +56,13 @@ Configuración en `~/.claude/settings.json` (nivel usuario):
 |---|---|
 | `SessionStart` | idle |
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working |
-| `Notification` (matcher `permission_prompt\|elicitation_dialog`) | waiting |
+| `PermissionRequest`, `Notification` (matcher `permission_prompt\|elicitation_dialog`) | waiting |
 | `Stop` | done |
 | `StopFailure` | error |
 
-Más `"env": { "PET_URL": "<ip>" }`. `PostToolUse` saca a la mascota de `waiting` cuando aprobás
+Más `"env": { "PET_URL": "<ip>" }`. El script manda `waiting` (no `working`) en el `PreToolUse`
+de `AskUserQuestion`, para que la mascota cambie apenas aparece una pregunta; `PermissionRequest`
+hace lo mismo con los permisos. `Notification` queda como respaldo: llega varios segundos tarde. `PostToolUse` saca a la mascota de `waiting` cuando aprobás
 un permiso. `Notification` no incluye `idle_prompt` para que "listo" no pase a "te necesito"
 al minuto de terminar.
 
