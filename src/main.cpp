@@ -1,0 +1,434 @@
+// Mascota fisica para Claude - firmware (Fase 1)
+// Waveshare ESP32-S3-LCD-1.47B
+//
+// API HTTP (puerto 80):
+//   GET|POST /state?name=<working|connecting|waiting|done|idle|error>&msg=<texto>
+//   GET      /health
+
+#include <Arduino.h>
+#include <ESPmDNS.h>
+#include <WebServer.h>
+#include <WiFi.h>
+
+#include "lgfx_config.h"
+#include "secrets.h"
+#include "sprites.h"  // incluir SOLO aqui (define arrays static const)
+
+// ---------------------------------------------------------------- layout
+static constexpr int SCREEN_W = 172;
+static constexpr int SCREEN_H = 320;
+static constexpr int SCALE = 3;
+static constexpr int SPR_W = SPRITE_W * SCALE;  // 168
+static constexpr int SPR_H = SPRITE_H * SCALE;  // 168
+static constexpr int SPR_X = (SCREEN_W - SPR_W) / 2;  // 2
+static constexpr int SPR_Y = 30;
+static constexpr int TEXT_Y = 232;  // tercio inferior
+static constexpr int TEXT_H = 40;
+static constexpr int TEXT_MAX_W = SCREEN_W - 8;
+static constexpr uint8_t BRIGHTNESS = 200;
+
+// ---------------------------------------------------------------- tiempos
+static constexpr uint32_t DONE_TO_IDLE_MS = 2UL * 60 * 1000;
+static constexpr uint32_t WORKING_TO_IDLE_MS = 10UL * 60 * 1000;
+static constexpr uint32_t IP_BANNER_MS = 5000;
+static constexpr uint32_t WIFI_ATTEMPT_MS = 20000;
+static constexpr uint32_t WIFI_LOST_GRACE_MS = 15000;
+static constexpr uint32_t BACKOFF_MIN_MS = 5000;
+static constexpr uint32_t BACKOFF_MAX_MS = 60000;
+static constexpr size_t MSG_MAX_BYTES = 64;
+
+static const char* const STATE_NAMES[PET_STATE_COUNT] = {
+    "working", "connecting", "waiting", "done", "idle", "error"};
+static const char* const STATE_TEXT[PET_STATE_COUNT] = {
+    "pensando...", "conectando WiFi...", "te necesito", "listo", "zzz", "algo falló"};
+// Colores del texto (RGB565 nativo), tomados de la paleta de sprites.
+static const uint16_t STATE_COLOR[PET_STATE_COUNT] = {
+    0x657F /*blue*/, 0xB45F /*violet*/, 0xFE08 /*amber*/,
+    0x7751 /*green*/, 0x955B /*zc*/, 0xFAA9 /*red*/};
+
+// ---------------------------------------------------------------- LED RGB
+// LED direccionable (WS2812) en GPIO38, segun el demo de Waveshare (RGB_lamp.h).
+static constexpr uint8_t LED_PIN = 38;
+static constexpr uint32_t LED_TICK_MS = 20;
+
+enum LedMode : uint8_t {
+  LED_SOLID,    // fijo
+  LED_BREATHE,  // respiracion suave (periodo = period_ms)
+  LED_BLINK,    // encendido/apagado 50%
+  LED_DOUBLE,   // dos destellos cortos y pausa (llamada de atencion)
+};
+
+struct LedStyle {
+  uint8_t r, g, b;  // color a brillo maximo (ya limitado para no encandilar)
+  LedMode mode;
+  uint16_t period_ms;
+};
+
+// Mismo orden que PetState.
+static const LedStyle LED_STYLES[PET_STATE_COUNT] = {
+    {60, 18, 0, LED_BREATHE, 1600},  // working: naranja respirando rapido
+    {0, 10, 60, LED_BREATHE, 2400},  // connecting: azul respirando lento
+    {0, 45, 60, LED_DOUBLE, 1400},   // waiting: cian, doble destello (te necesito)
+    {0, 50, 0, LED_SOLID, 0},        // done: verde fijo
+    {12, 3, 0, LED_SOLID, 0},        // idle: naranja tenue fijo
+    {70, 0, 0, LED_BLINK, 500},      // error: rojo parpadeando 2 Hz
+};
+
+// ---------------------------------------------------------------- globales
+static LGFX lcd;
+static LGFX_Sprite textSpr(&lcd);
+static WebServer server(80);
+
+static uint16_t palSwapped[SPRITE_PALETTE_SIZE];  // paleta con bytes en orden del panel
+static uint16_t lineBuf[SPR_W * SCALE];           // 168 x 3 px: una fila del sprite escalada
+
+struct Pet {
+  PetState state = PET_CONNECTING;
+  String msg;            // vacio = texto por defecto
+  uint32_t lastUpdate = 0;
+  uint8_t frame = 0;
+  uint32_t frameAt = 0;  // millis() en que se dibujo el frame actual
+  bool redrawSprite = true;
+  bool redrawText = true;
+  bool ipBanner = false;  // mostrando la IP tras conectar
+  uint32_t ipBannerUntil = 0;
+  uint32_t stateSince = 0;  // millis() del ultimo cambio de estado (fase del LED)
+} pet;
+
+static uint32_t ledLastTick = 0;
+static uint32_t ledLastColor = 0xFFFFFFFF;
+
+enum NetPhase { NET_CONNECTING, NET_BACKOFF, NET_UP };
+static NetPhase netPhase = NET_CONNECTING;
+static uint32_t netPhaseAt = 0;
+static uint32_t backoffMs = BACKOFF_MIN_MS;
+static uint32_t wifiLostAt = 0;
+static bool serverStarted = false;
+static String lastBackoffText;
+
+// ---------------------------------------------------------------- render
+static void drawSpriteFrame(const uint8_t* px) {
+  lcd.startWrite();
+  for (int r = 0; r < SPRITE_H; r++) {
+    const uint8_t* row = px + r * SPRITE_W;
+    uint16_t* p = lineBuf;
+    for (int c = 0; c < SPRITE_W; c++) {
+      uint8_t idx = row[c];
+      uint16_t v = palSwapped[idx < SPRITE_PALETTE_SIZE ? idx : 0];
+      p[0] = v; p[1] = v; p[2] = v;
+      p += SCALE;
+    }
+    // Repetir la fila escalada 3 veces en vertical.
+    memcpy(lineBuf + SPR_W, lineBuf, SPR_W * sizeof(uint16_t));
+    memcpy(lineBuf + 2 * SPR_W, lineBuf, SPR_W * sizeof(uint16_t));
+    lcd.pushImage(SPR_X, SPR_Y + r * SCALE, SPR_W, SCALE,
+                  reinterpret_cast<const lgfx::swap565_t*>(lineBuf));
+  }
+  lcd.endWrite();
+}
+
+// Recorta un texto UTF-8 para que entre en TEXT_MAX_W, agregando "..." si hace falta.
+static String fitText(const String& in) {
+  if (textSpr.textWidth(in) <= TEXT_MAX_W) return in;
+  String s = in;
+  while (s.length() > 0) {
+    // quitar el ultimo codepoint UTF-8 completo
+    int i = s.length() - 1;
+    while (i > 0 && (static_cast<uint8_t>(s[i]) & 0xC0) == 0x80) i--;
+    s.remove(i);
+    if (textSpr.textWidth(s + "...") <= TEXT_MAX_W) break;
+  }
+  return s + "...";
+}
+
+static void drawText(const String& text, uint16_t color) {
+  textSpr.fillScreen(SPRITE_PALETTE[0]);
+  textSpr.setTextColor(color);
+  textSpr.drawString(fitText(text), SCREEN_W / 2, TEXT_H / 2);
+  textSpr.pushSprite(0, TEXT_Y);
+}
+
+static String currentText() {
+  return pet.msg.length() ? pet.msg : String(STATE_TEXT[pet.state]);
+}
+
+static void renderTick(uint32_t now) {
+  const SpriteAnim& anim = PET_ANIMS[pet.state];
+  if (!pet.redrawSprite && now - pet.frameAt >= anim.ms) {
+    pet.frame = (pet.frame + 1) % anim.count;
+    pet.redrawSprite = true;
+  }
+  if (pet.redrawSprite) {
+    if (pet.frame >= anim.count) pet.frame = 0;
+    drawSpriteFrame(anim.frames[pet.frame]);
+    pet.frameAt = now;
+    pet.redrawSprite = false;
+  }
+  if (pet.redrawText) {
+    drawText(currentText(), STATE_COLOR[pet.state]);
+    pet.redrawText = false;
+  }
+}
+
+// Nivel 0..255 del LED segun el modo y el tiempo transcurrido en el estado.
+static uint8_t ledLevel(const LedStyle& st, uint32_t t) {
+  if (st.mode == LED_SOLID || st.period_ms == 0) return 255;
+  uint32_t ph = t % st.period_ms;
+  switch (st.mode) {
+    case LED_BREATHE: {
+      // triangulo 0..1..0 elevado al cuadrado (mas natural al ojo), con piso del 8%
+      float x = 2.0f * ph / st.period_ms;
+      float tri = x < 1.0f ? x : 2.0f - x;
+      return static_cast<uint8_t>(20 + 235 * tri * tri);
+    }
+    case LED_BLINK:
+      return ph < st.period_ms / 2 ? 255 : 0;
+    case LED_DOUBLE:
+      // destellos de 120 ms en 0 y 240 ms; resto apagado
+      return (ph < 120 || (ph >= 240 && ph < 360)) ? 255 : 0;
+    default:
+      return 255;
+  }
+}
+
+static void ledTick(uint32_t now) {
+  if (now - ledLastTick < LED_TICK_MS) return;
+  ledLastTick = now;
+  const LedStyle& st = LED_STYLES[pet.state];
+  int32_t inState = static_cast<int32_t>(now - pet.stateSince);
+  uint16_t lv = ledLevel(st, inState > 0 ? inState : 0);
+  uint8_t r = st.r * lv / 255, g = st.g * lv / 255, b = st.b * lv / 255;
+  uint32_t packed = (uint32_t(r) << 16) | (uint32_t(g) << 8) | b;
+  if (packed == ledLastColor) return;  // solo escribe si cambia
+  ledLastColor = packed;
+  // Este LED espera orden RGB (rgbLedWrite asume GRB y salian rojo/verde invertidos).
+  rgbLedWriteOrdered(LED_PIN, LED_COLOR_ORDER_RGB, r, g, b);
+}
+
+// ---------------------------------------------------------------- estado
+static void setState(PetState s, const String& msg) {
+  if (s != pet.state) {
+    pet.state = s;
+    pet.frame = 0;
+    pet.redrawSprite = true;
+    pet.stateSince = millis();
+  }
+  if (msg != pet.msg) pet.msg = msg;
+  pet.redrawText = true;
+  pet.lastUpdate = millis();
+  Serial.printf("[pet] estado=%s msg=\"%s\"\n", STATE_NAMES[s], msg.c_str());
+}
+
+static bool parseState(const String& name, PetState& out) {
+  for (int i = 0; i < PET_STATE_COUNT; i++) {
+    if (name.equalsIgnoreCase(STATE_NAMES[i])) {
+      out = static_cast<PetState>(i);
+      return true;
+    }
+  }
+  return false;
+}
+
+static void stateTimers(uint32_t now) {
+  if (pet.ipBanner && (int32_t)(now - pet.ipBannerUntil) >= 0) {
+    pet.ipBanner = false;
+    setState(PET_IDLE, "");
+    return;
+  }
+  // lastUpdate puede ser posterior a `now` si un request llego en esta vuelta del loop;
+  // en ese caso no hay nada que expirar (evita el underflow de uint32_t).
+  int32_t since = static_cast<int32_t>(now - pet.lastUpdate);
+  if (since < 0) return;
+  if (pet.state == PET_DONE && !pet.ipBanner && since >= (int32_t)DONE_TO_IDLE_MS) {
+    setState(PET_IDLE, "");
+  } else if (pet.state == PET_WORKING && since >= (int32_t)WORKING_TO_IDLE_MS) {
+    setState(PET_IDLE, "");
+  }
+}
+
+// ---------------------------------------------------------------- HTTP
+static String jsonEscape(const String& s) {
+  String o;
+  o.reserve(s.length() + 8);
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    switch (c) {
+      case '"': o += "\\\""; break;
+      case '\\': o += "\\\\"; break;
+      case '\n': o += "\\n"; break;
+      case '\r': o += "\\r"; break;
+      case '\t': o += "\\t"; break;
+      default:
+        if (static_cast<uint8_t>(c) < 0x20) {
+          char buf[8];
+          snprintf(buf, sizeof(buf), "\\u%04x", c);
+          o += buf;
+        } else {
+          o += c;
+        }
+    }
+  }
+  return o;
+}
+
+// Limpia el msg recibido: sin caracteres de control, max MSG_MAX_BYTES sin cortar UTF-8.
+static String sanitizeMsg(const String& in) {
+  String o;
+  for (size_t i = 0; i < in.length(); i++) {
+    uint8_t c = static_cast<uint8_t>(in[i]);
+    o += (c < 0x20 || c == 0x7F) ? ' ' : static_cast<char>(c);
+  }
+  o.trim();
+  if (o.length() > MSG_MAX_BYTES) {
+    size_t cut = MSG_MAX_BYTES;
+    while (cut > 0 && (static_cast<uint8_t>(o[cut]) & 0xC0) == 0x80) cut--;
+    o.remove(cut);
+  }
+  return o;
+}
+
+static String stateJson() {
+  String j = "{\"state\":\"";
+  j += STATE_NAMES[pet.state];
+  j += "\",\"msg\":\"" + jsonEscape(currentText()) + "\"";
+  j += ",\"ip\":\"" + WiFi.localIP().toString() + "\"";
+  j += ",\"since_update_ms\":" + String(millis() - pet.lastUpdate);
+  j += ",\"uptime_ms\":" + String(millis());
+  j += ",\"rssi\":" + String(WiFi.RSSI());
+  j += "}";
+  return j;
+}
+
+static void handleState() {
+  PetState s;
+  if (!server.hasArg("name") || !parseState(server.arg("name"), s)) {
+    server.send(400, "application/json",
+                "{\"ok\":false,\"error\":\"name debe ser working|connecting|waiting|done|idle|error\"}");
+    return;
+  }
+  pet.ipBanner = false;
+  setState(s, server.hasArg("msg") ? sanitizeMsg(server.arg("msg")) : String());
+  server.send(200, "application/json", "{\"ok\":true," + stateJson().substring(1));
+}
+
+static void handleHealth() { server.send(200, "application/json", stateJson()); }
+
+static void handleNotFound() {
+  server.send(404, "application/json", "{\"ok\":false,\"error\":\"no encontrado\"}");
+}
+
+// ---------------------------------------------------------------- WiFi
+static void wifiStartAttempt(uint32_t now) {
+  Serial.println("[wifi] conectando...");
+  WiFi.disconnect();
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  netPhase = NET_CONNECTING;
+  netPhaseAt = now;
+  pet.ipBanner = false;
+  setState(PET_CONNECTING, "");
+}
+
+static void onWifiUp(uint32_t now) {
+  netPhase = NET_UP;
+  backoffMs = BACKOFF_MIN_MS;
+  wifiLostAt = 0;
+  String ip = WiFi.localIP().toString();
+  Serial.printf("[wifi] conectado, IP %s\n", ip.c_str());
+
+  MDNS.end();
+  if (MDNS.begin("pet")) {
+    MDNS.addService("http", "tcp", 80);
+    Serial.println("[mdns] http://pet.local");
+  } else {
+    Serial.println("[mdns] fallo al iniciar");
+  }
+  if (!serverStarted) {
+    server.on("/state", HTTP_ANY, handleState);
+    server.on("/health", HTTP_GET, handleHealth);
+    server.onNotFound(handleNotFound);
+    server.begin();
+    serverStarted = true;
+  }
+  setState(PET_DONE, ip);
+  pet.ipBanner = true;
+  pet.ipBannerUntil = now + IP_BANNER_MS;
+}
+
+static void netTick(uint32_t now) {
+  bool connected = WiFi.status() == WL_CONNECTED;
+  switch (netPhase) {
+    case NET_CONNECTING:
+      if (connected) {
+        onWifiUp(now);
+      } else if (now - netPhaseAt >= WIFI_ATTEMPT_MS) {
+        Serial.printf("[wifi] fallo; reintento en %lus\n", backoffMs / 1000);
+        WiFi.disconnect();
+        netPhase = NET_BACKOFF;
+        netPhaseAt = now;
+        lastBackoffText = "";
+      }
+      break;
+    case NET_BACKOFF: {
+      uint32_t elapsed = now - netPhaseAt;
+      if (elapsed >= backoffMs) {
+        backoffMs = min(backoffMs * 2, BACKOFF_MAX_MS);
+        wifiStartAttempt(now);
+      } else {
+        String t = "reintento en " + String((backoffMs - elapsed + 999) / 1000) + "s";
+        if (t != lastBackoffText) {  // actualiza la cuenta regresiva 1 vez por segundo
+          lastBackoffText = t;
+          if (pet.state != PET_ERROR) setState(PET_ERROR, t);
+          else { pet.msg = t; pet.redrawText = true; }
+        }
+      }
+      break;
+    }
+    case NET_UP:
+      if (connected) {
+        wifiLostAt = 0;
+      } else if (wifiLostAt == 0) {
+        wifiLostAt = now ? now : 1;
+        Serial.println("[wifi] conexion perdida");
+      } else if (now - wifiLostAt >= WIFI_LOST_GRACE_MS) {
+        wifiStartAttempt(now);
+      }
+      break;
+  }
+}
+
+// ---------------------------------------------------------------- setup/loop
+void setup() {
+  Serial.begin(115200);
+  // Con USB conectado pero sin monitor abierto, el CDC nativo se llena y cada print
+  // bloquea el loop (y con el el servidor HTTP). Con timeout 0 el log se descarta.
+  Serial.setTxTimeoutMs(0);
+  for (int i = 0; i < SPRITE_PALETTE_SIZE; i++) {
+    palSwapped[i] = __builtin_bswap16(SPRITE_PALETTE[i]);
+  }
+
+  lcd.init();
+  lcd.setRotation(0);
+  lcd.fillScreen(SPRITE_PALETTE[0]);
+  lcd.setBrightness(BRIGHTNESS);
+
+  textSpr.setColorDepth(16);
+  textSpr.createSprite(SCREEN_W, TEXT_H);
+  textSpr.setFont(&fonts::efontJA_16);
+  textSpr.setTextDatum(middle_center);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname("pet");
+  WiFi.setSleep(false);  // menor latencia en las peticiones HTTP
+  WiFi.setAutoReconnect(true);
+  wifiStartAttempt(millis());
+}
+
+void loop() {
+  uint32_t now = millis();
+  netTick(now);
+  if (serverStarted) server.handleClient();
+  stateTimers(now);
+  renderTick(now);
+  ledTick(now);
+  delay(1);  // cede CPU a las tareas de WiFi; no afecta los tiempos de animacion
+}
