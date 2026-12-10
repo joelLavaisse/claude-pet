@@ -4,7 +4,7 @@
 # Disenado para hooks de Claude Code: siempre rapido, siempre sale con 0,
 # nunca imprime nada (stdout de algunos hooks se inyecta como contexto).
 #
-#   PET_URL  host o IP de la mascota (ej. 192.168.1.237 o pet.local). Sin PET_URL no hace nada.
+#   PET_URL  host o IP de la mascota (ej. 192.168.1.50 o pet.local). Sin PET_URL no hace nada.
 #
 # Anti-spam: "working" se reenvia como mucho cada PET_WORKING_EVERY segundos
 # (PreToolUse/PostToolUse se disparan en cada herramienta). Los demas estados
