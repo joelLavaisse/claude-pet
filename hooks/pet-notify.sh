@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# pet-notify.sh <estado> - avisa a la mascota fisica el estado de Claude Code.
+#
+# Disenado para hooks de Claude Code: siempre rapido, siempre sale con 0,
+# nunca imprime nada (stdout de algunos hooks se inyecta como contexto).
+#
+#   PET_URL  host o IP de la mascota (ej. 192.168.1.237 o pet.local). Sin PET_URL no hace nada.
+#
+# Anti-spam: "working" se reenvia como mucho cada PET_WORKING_EVERY segundos
+# (PreToolUse/PostToolUse se disparan en cada herramienta). Los demas estados
+# se envian siempre. Si la mascota no responde, se omiten los envios durante
+# PET_DOWN_SECS segundos para no sumar demoras a Claude Code.
+
+state="${1:-}"
+[ -n "$state" ] && [ -n "${PET_URL:-}" ] || exit 0
+
+# Consumir el JSON del hook para no dejar a Claude Code esperando en el pipe.
+[ -t 0 ] || cat >/dev/null 2>&1
+
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/pet-notify"
+mkdir -p "$cache_dir" 2>/dev/null || exit 0
+last_file="$cache_dir/last"
+down_file="$cache_dir/down"
+now=$(date +%s)
+
+working_every="${PET_WORKING_EVERY:-20}"
+down_secs="${PET_DOWN_SECS:-60}"
+
+# Mascota marcada como caida hace poco: no intentar.
+if [ -f "$down_file" ]; then
+  read -r down_at <"$down_file" 2>/dev/null || down_at=0
+  if [ $((now - ${down_at:-0})) -lt "$down_secs" ]; then exit 0; fi
+fi
+
+# Debounce de working.
+if [ "$state" = "working" ] && [ -f "$last_file" ]; then
+  read -r last_state last_at <"$last_file" 2>/dev/null
+  if [ "$last_state" = "working" ] && [ $((now - ${last_at:-0})) -lt "$working_every" ]; then
+    exit 0
+  fi
+fi
+
+if curl -s -o /dev/null --connect-timeout 0.5 -m 1 "http://$PET_URL/state?name=$state" >/dev/null 2>&1; then
+  echo "$state $now" >"$last_file" 2>/dev/null
+  rm -f "$down_file" 2>/dev/null
+else
+  echo "$now" >"$down_file" 2>/dev/null
+fi
+exit 0

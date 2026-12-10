@@ -1,0 +1,70 @@
+# pet — mascota física para Claude
+
+Una mascota animada en una **Waveshare ESP32-S3-LCD-1.47B** que muestra qué está haciendo Claude Code:
+trabajando, esperándote, terminado, dormida o con error. Pantalla + LED RGB.
+
+## Hardware (según el demo oficial de Waveshare)
+
+| | |
+|---|---|
+| Pantalla | ST7789 172×320 · MOSI 45 · SCLK 40 · CS 42 · DC 41 · RST 39 · BL 46 · offset X 34 · invertida |
+| LED RGB | WS2812 en GPIO38, orden **RGB** |
+| Memoria | 16 MB flash QIO · 8 MB PSRAM octal |
+| USB | USB-Serial/JTAG nativo (`/dev/ttyACM0`) |
+
+## Firmware
+
+```bash
+cp include/secrets.example.h include/secrets.h   # completar SSID y password (2.4 GHz)
+pio run -t upload
+pio device monitor
+```
+
+Desde WSL la placa se expone con `usbipd attach --wsl --busid <BUSID>` (en PowerShell).
+
+### API (puerto 80)
+
+```bash
+curl "http://<ip>/state?name=working&msg=texto%20opcional"   # GET o POST
+curl "http://<ip>/health"
+```
+
+Estados: `working`, `connecting`, `waiting`, `done`, `idle`, `error`.
+`done` → `idle` a los 2 min sin novedades; `working` → `idle` a los 10 min; `waiting` no expira.
+mDNS: `pet.local` (desde WSL no resuelve; usar la IP).
+
+| Estado | Texto | LED |
+|---|---|---|
+| working | pensando... | naranja, respiración rápida |
+| connecting | conectando WiFi... | azul, respiración lenta |
+| waiting | te necesito | cian, doble destello |
+| done | listo | verde fijo |
+| idle | zzz | naranja tenue fijo |
+| error | algo falló | rojo parpadeando |
+
+`tools/demo-states.sh` recorre todos los estados (`PET_URL=<ip> tools/demo-states.sh`).
+
+## Hooks de Claude Code
+
+`hooks/pet-notify.sh <estado>` avisa a la mascota. Siempre sale con 0 y no imprime nada;
+`working` se envía como mucho cada 20 s (anti-spam), y si la mascota no responde se omiten
+los envíos durante 60 s para no demorar a Claude Code.
+
+Configuración en `~/.claude/settings.json` (nivel usuario):
+
+| Evento | Estado |
+|---|---|
+| `SessionStart` | idle |
+| `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working |
+| `Notification` (matcher `permission_prompt\|elicitation_dialog`) | waiting |
+| `Stop` | done |
+| `StopFailure` | error |
+
+Más `"env": { "PET_URL": "<ip>" }`. `PostToolUse` saca a la mascota de `waiting` cuando aprobás
+un permiso. `Notification` no incluye `idle_prompt` para que "listo" no pase a "te necesito"
+al minuto de terminar.
+
+## Pendiente
+
+- **Fase 3 — app de escritorio de Claude:** quizá no tenga hooks. Investigar cómo detectar su
+  actividad (proceso/ventana en Windows, logs locales, extensiones/MCP, etc.).
