@@ -102,3 +102,18 @@ recupera `waiting`): TODO OK.
 
 **Decisión**: SessionEnd -> idle se recomienda en el README pero no se agregó a ~/.claude/settings.json (configuración
 personal fuera del repo).
+
+## Iteración 6 — Watchdog y estabilidad (backlog #6)
+
+**Hecho**
+- Watchdog del loop (`enableLoopWDT`) con el TWDT reconfigurado a 15 s (el default de 5 s reiniciaría con un cliente
+  HTTP lento: WebServer espera hasta 5 s). Se mantiene la vigilancia de la tarea idle del CPU0 como en el default.
+  La subida OTA alimenta el watchdog desde `Update.onProgress`.
+- /health: `boots` (contador en NVS con Preferences), `reset_reason` (`esp_reset_reason`), `heap_free`, `heap_min`,
+  `psram_free`.
+- `POST /debug/hang` (auth) para probar el watchdog.
+
+**Verificación**: `pio run` sin warnings; OTA; /debug/hang sin auth -> 401; con auth -> reinicio a los ~15-19 s con
+`reset_reason: task_wdt`, `boots` +1, sin rollback (imagen ya validada); otra OTA con el watchdog activo -> reset
+`sw` (la subida no dispara el watchdog); test_states.sh (ahora comprueba los campos nuevos), test_hook.sh y
+test_wifi.sh (20 s): TODO OK. Memoria: heap libre ~218 KB, mínimo ~201 KB, PSRAM ~8.0 MB.

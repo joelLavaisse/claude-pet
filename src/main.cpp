@@ -8,15 +8,18 @@
 //   POST     /sessions/clear   (olvida todas las sesiones; util para pruebas)
 //   GET      /screenshot  (BMP 24 bits 172x320 de lo que muestra la pantalla)
 //   POST     /debug/wifi-outage?secs=N  (simula un corte de WiFi; misma auth que /update)
+//   POST     /debug/hang   (cuelga el loop para probar el watchdog; misma auth que /update)
 //   GET|POST /update   (OTA por HTTP, basic auth usuario "pet" / OTA_PASS; ver README)
 
 #include <Arduino.h>
 #include <ESPmDNS.h>
 #include <HTTPUpdateServer.h>
+#include <Preferences.h>
 #include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_ota_ops.h>
+#include <esp_task_wdt.h>
 
 #include "lgfx_config.h"
 #include "secrets.h"
@@ -54,6 +57,9 @@ static constexpr uint32_t SESSION_WAITING_TTL_MS = 4UL * 60 * 60 * 1000;
 // Si en OTA_GIVE_UP_MS no logro validarse, fuerza el rollback.
 static constexpr uint32_t OTA_VALID_AFTER_MS = 30000;
 static constexpr uint32_t OTA_GIVE_UP_MS = 5UL * 60 * 1000;
+// Watchdog del loop: reinicia si el loop queda colgado. 15 s y no los 5 s por defecto porque
+// WebServer puede esperar hasta 5 s a un cliente lento (HTTP_MAX_DATA_WAIT).
+static constexpr uint32_t LOOP_WDT_MS = 15000;
 
 static const char* const STATE_NAMES[PET_STATE_COUNT] = {
     "working", "connecting", "waiting", "done", "idle", "error"};
@@ -100,6 +106,8 @@ static WebServer server(80);
 static HTTPUpdateServer otaServer;
 #endif
 static bool otaPendingVerify = false;  // imagen recien flasheada por OTA, aun sin validar
+static uint32_t bootCount = 0;          // arranques totales (NVS)
+static esp_reset_reason_t resetReason = ESP_RST_UNKNOWN;
 
 static uint16_t palSwapped[SPRITE_PALETTE_SIZE];  // paleta con bytes en orden del panel
 static uint16_t lineBuf[SPR_W * SCALE];           // 168 x 3 px: una fila del sprite escalada
@@ -390,6 +398,24 @@ static String sanitizeMsg(const String& in) {
   return o;
 }
 
+static const char* resetReasonName(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "ext";
+    case ESP_RST_SW: return "sw";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_USB: return "usb";
+    case ESP_RST_JTAG: return "jtag";
+    default: return "unknown";
+  }
+}
+
 static String stateJson() {
   String j = "{\"state\":\"";
   j += STATE_NAMES[pet.state];
@@ -402,6 +428,11 @@ static String stateJson() {
   j += ",\"partition\":\"" + String(part ? part->label : "?") + "\"";
   j += ",\"ota_pending\":" + String(otaPendingVerify ? "true" : "false");
   j += ",\"build\":\"" __DATE__ " " __TIME__ "\"";
+  j += ",\"boots\":" + String(bootCount);
+  j += ",\"reset_reason\":\"" + String(resetReasonName(resetReason)) + "\"";
+  j += ",\"heap_free\":" + String(ESP.getFreeHeap());
+  j += ",\"heap_min\":" + String(ESP.getMinFreeHeap());
+  j += ",\"psram_free\":" + String(ESP.getFreePsram());
   j += ",\"session\":\"" + (shownSession >= 0 ? sessions[shownSession].id : String()) + "\"";
   j += ",\"sessions\":[";
   bool first = true;
@@ -444,6 +475,7 @@ static void handleHealth() { server.send(200, "application/json", stateJson()); 
 
 static void handleNotFound();
 static void handleWifiOutage();
+static void handleHang();
 
 // ---------------------------------------------------------------- /screenshot
 // No hay framebuffer: la imagen se reconstruye con fondo + frame actual del sprite (x3) +
@@ -543,6 +575,7 @@ static void onWifiUp(uint32_t now) {
     server.on("/screenshot", HTTP_GET, handleScreenshot);
     server.on("/sessions/clear", HTTP_POST, handleSessionsClear);
     server.on("/debug/wifi-outage", HTTP_POST, handleWifiOutage);
+    server.on("/debug/hang", HTTP_POST, handleHang);
     server.onNotFound(handleNotFound);
 #ifdef OTA_PASS
     otaServer.setup(&server, "/update", "pet", OTA_PASS);
@@ -565,6 +598,18 @@ static void outageTick(uint32_t now) {
     outageActive = false;
     Serial.println("[wifi] corte simulado: fin");
   }
+}
+
+static void handleHang() {
+#ifdef OTA_PASS
+  if (!server.authenticate("pet", OTA_PASS)) { server.requestAuthentication(); return; }
+  server.send(200, "application/json", "{\"ok\":true,\"msg\":\"colgando el loop\"}");
+  server.client().flush();
+  Serial.println("[debug] colgando el loop: el watchdog deberia reiniciar");
+  for (;;) delay(100);  // delay cede CPU pero el loop no vuelve: el watchdog del loop salta
+#else
+  handleNotFound();
+#endif
 }
 
 static void handleWifiOutage() {
@@ -640,6 +685,7 @@ static void otaInit() {
   Update.onProgress([](size_t done, size_t total) {
     static uint32_t lastDraw = 0;
     uint32_t now = millis();
+    feedLoopWDT();  // la subida bloquea el loop varios segundos
     if (now - lastDraw < 250) return;
     lastDraw = now;
     String t = "actualizando " + String(done / 1024) + " KB";
@@ -663,6 +709,24 @@ static void otaTick(uint32_t now) {
   }
 }
 
+// ---------------------------------------------------------------- estabilidad
+static void stabilityInit() {
+  resetReason = esp_reset_reason();
+  Preferences prefs;
+  if (prefs.begin("pet", false)) {
+    bootCount = prefs.getUInt("boots", 0) + 1;
+    prefs.putUInt("boots", bootCount);
+    prefs.end();
+  }
+  esp_task_wdt_config_t cfg = {};
+  cfg.timeout_ms = LOOP_WDT_MS;
+  cfg.idle_core_mask = 1 << 0;  // como el default del core: tambien la tarea idle del CPU0
+  cfg.trigger_panic = true;
+  esp_task_wdt_reconfigure(&cfg);
+  enableLoopWDT();
+  Serial.printf("[boot] arranque #%lu, reset=%s\n", (unsigned long)bootCount, resetReasonName(resetReason));
+}
+
 // ---------------------------------------------------------------- setup/loop
 void setup() {
   Serial.begin(115200);
@@ -684,6 +748,7 @@ void setup() {
   textSpr.setTextDatum(middle_center);
 
   otaInit();
+  stabilityInit();
 
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("pet");
