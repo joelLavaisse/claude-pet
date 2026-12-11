@@ -90,7 +90,8 @@ libre. `POST /debug/hang` (misma auth que `/update`) cuelga el loop a propósito
 ## Hooks de Claude Code
 
 `hooks/pet-notify.sh <estado>` avisa a la mascota. Siempre sale con 0 y no imprime nada;
-`working` se envía como mucho cada 20 s por sesión (anti-spam), y si la mascota no responde se omiten
+`working` se envía como mucho cada 20 s por sesión (anti-spam); si falla reintenta una vez (por WiFi ~1 % de
+las conexiones pierden un paquete) y, si la mascota sigue sin responder, se omiten
 los envíos durante 60 s para no demorar a Claude Code. Lee el JSON que Claude Code le pasa por stdin para
 obtener el `session_id` (varias sesiones a la vez) y para detectar `AskUserQuestion`.
 

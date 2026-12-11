@@ -12,7 +12,7 @@
 # Anti-spam: "working" se reenvia (por sesion) como mucho cada PET_WORKING_EVERY segundos
 # (PreToolUse/PostToolUse se disparan en cada herramienta). Los demas estados
 # se envian siempre. Si la mascota no responde, se omiten los envios durante
-# PET_DOWN_SECS segundos para no sumar demoras a Claude Code.
+# PET_DOWN_SECS segundos para no sumar demoras a Claude Code (antes se reintenta una vez).
 
 state="${1:-}"
 [ -n "$state" ] && [ -n "${PET_URL:-}" ] || exit 0
@@ -60,7 +60,11 @@ if [ "$state" = "working" ] && [ -f "$last_file" ]; then
   fi
 fi
 
-if curl -s -o /dev/null --connect-timeout 0.5 -m 1 "http://$PET_URL/state?name=$state${sid:+&session=$sid}" >/dev/null 2>&1; then
+# Un reintento inmediato: por WiFi ~1 % de las conexiones pierden el SYN y tardan ~1 s (la retransmision),
+# y sin reintento un solo paquete perdido dejaria a la mascota "caida" 60 s. Peor caso: ~2 s, una vez cada
+# PET_DOWN_SECS, y solo si la mascota de verdad no responde.
+send() { curl -s -o /dev/null --connect-timeout 0.5 -m 1 "http://$PET_URL/state?name=$state${sid:+&session=$sid}" >/dev/null 2>&1; }
+if send || send; then
   echo "$state $now" >"$last_file" 2>/dev/null
   rm -f "$down_file" 2>/dev/null
 else

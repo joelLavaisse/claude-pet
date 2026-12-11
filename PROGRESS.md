@@ -150,3 +150,13 @@ probarlo rápido sin tocar platformio.ini.
 **Falló**: test_hook.sh falló 1 de cada ~4 corridas. Causa medida: ~1.3 % de las conexiones tardan ~1 s en conectar
 (retransmisión del SYN por WiFi), y el hook usa `--connect-timeout 0.5`: con un solo paquete perdido marca la
 mascota como caída y descarta todo durante 60 s. Bug del hook, preexistente: se corrige en la iteración 9.
+
+## Iteración 9 — Hook resistente a paquetes perdidos (bug encontrado en la iteración 8)
+
+**Decisión**: se prioriza este bug sobre el pulido visual (#9): hace perder hasta 60 s de estados en uso real.
+
+**Hecho**: pet-notify.sh reintenta una vez (conexión nueva) antes de marcar la mascota como caída. Se descartó subir
+`--connect-timeout` a >1 s: haría esperar más cada vez que la mascota está de verdad apagada.
+
+**Verificación**: test_hook.sh 10 de 10 corridas OK (antes ~1 de 4 fallaba); IP que no contesta: 1.07 s la primera vez
+(dos intentos de 0.5 s) y 0.02 s las siguientes (marca "caída"); test_states.sh OK.
