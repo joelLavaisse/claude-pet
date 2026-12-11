@@ -1,67 +1,9 @@
 # pet — mascota física para Claude
 
 Una mascota animada en una **Waveshare ESP32-S3-LCD-1.47B** que muestra qué está haciendo Claude Code:
-trabajando, esperándote, terminado, dormida o con error. Pantalla + LED RGB.
+trabajando, esperándote, terminado, dormida o con error. Pantalla + LED RGB, actualizable por WiFi.
 
-## Hardware (según el demo oficial de Waveshare)
-
-| | |
-|---|---|
-| Pantalla | ST7789 172×320 · MOSI 45 · SCLK 40 · CS 42 · DC 41 · RST 39 · BL 46 · offset X 34 · invertida |
-| LED RGB | WS2812 en GPIO38, orden **RGB** |
-| Memoria | 16 MB flash QIO · 8 MB PSRAM octal |
-| USB | USB-Serial/JTAG nativo (`/dev/ttyACM0`) |
-
-## Firmware
-
-```bash
-cp include/secrets.example.h include/secrets.h   # completar SSID y password (2.4 GHz)
-pio run -t upload
-pio device monitor
-```
-
-Desde WSL la placa se expone con `usbipd attach --wsl --busid <BUSID>` (en PowerShell).
-
-### Actualizar por WiFi (OTA)
-
-Con `OTA_PASS` definido en `include/secrets.h`, el firmware acepta imágenes nuevas en `POST /update`
-(basic auth, usuario `pet`). Hace falta flashear una vez por USB; después:
-
-```bash
-tools/ota-upload.sh <ip>     # compila, sube, espera el reinicio y muestra /health
-```
-
-- Se alternan las particiones `app0`/`app1` (`/health` → `partition`).
-- **Rollback automático**: una imagen nueva queda `ota_pending: true` hasta pasar 30 s con WiFi y
-  HTTP funcionando. Si se reinicia antes (crash), el bootloader vuelve sola a la imagen anterior;
-  si en 5 min no logra validarse, fuerza el rollback.
-- Se usa OTA por HTTP y no ArduinoOTA/espota porque espota necesita que la placa se conecte de vuelta
-  al PC, y eso no funciona desde WSL en modo NAT.
-- La contraseña viaja en claro (basic auth sobre HTTP): pensado solo para la red local.
-- El USB (`pio run -t upload`) sigue funcionando como respaldo.
-
-### API (puerto 80)
-
-```bash
-curl "http://<ip>/state?name=working&msg=texto%20opcional&session=abc"   # GET o POST; session opcional
-curl "http://<ip>/health"   # estado, msg, ip, uptime, rssi, partition, ota_pending, build,
-                            # dimmed, boots, reset_reason, heap_free, heap_min, psram_free, session, sessions
-curl -o pet.bmp "http://<ip>/screenshot"   # captura BMP 172x320 de la pantalla (~0.3 s)
-```
-
-`/screenshot` reconstruye la imagen (fondo + frame actual del sprite + texto inferior) porque no hay
-framebuffer; mientras se transmite, la animación queda en pausa ~0.3 s.
-
-Estados: `working`, `connecting`, `waiting`, `done`, `idle`, `error`.
-`done` → `idle` a los 2 min sin novedades; `working` → `idle` a los 10 min; `waiting` no expira.
-
-**Varias sesiones**: cada cliente puede mandar `session=<id>` (solo `[A-Za-z0-9._-]`, máx. 40; sin él se usa
-`default`). La mascota guarda hasta 8 sesiones y muestra la de mayor prioridad:
-`waiting` > `error` > `working` > `connecting` > `done` > `idle` (empate: la más reciente). Los tiempos de
-arriba corren por sesión; una sesión sin novedades se olvida a los 60 min (si está en `waiting`, a las 4 h).
-Con más de una sesión activa (no `idle`), debajo del texto aparece "N sesiones activas".
-`/health` lista las sesiones (`sessions`) y cuál se muestra (`session`); `POST /sessions/clear` las borra todas.
-mDNS: `pet.local` (desde WSL no resuelve; usar la IP).
+![Los 6 estados, capturados con /screenshot](docs/estados.png)
 
 | Estado | Texto | LED |
 |---|---|---|
@@ -72,29 +14,112 @@ mDNS: `pet.local` (desde WSL no resuelve; usar la IP).
 | idle | zzz | naranja tenue fijo |
 | error | algo falló | rojo parpadeando |
 
-**WiFi**: si se pierde la red, espera 15 s de gracia y reintenta (intentos de 20 s con backoff 5→60 s, con la
-cuenta regresiva en pantalla). Al volver muestra la IP 5 s y **recupera el estado que tenía antes del corte**
-(p. ej. `waiting`). Tras un corte largo tarda hasta ~80 s en volver desde que regresa el router.
-`tools/test_wifi.sh <ip> [segundos]` lo prueba con un corte simulado (`POST /debug/wifi-outage?secs=N`, con la
-misma auth que `/update`: los intentos de conexión van a un SSID inexistente durante N segundos).
+## Hardware (según el demo oficial de Waveshare)
 
-**Reposo**: tras 5 min en `idle` sin recibir estados, la pantalla se atenúa y el LED se apaga
-(`/health` → `dimmed: true`); cualquier `/state` la despierta.
+| | |
+|---|---|
+| Pantalla | ST7789 172×320 · MOSI 45 · SCLK 40 · CS 42 · DC 41 · RST 39 · BL 46 · offset X 34 · invertida |
+| LED RGB | WS2812 en GPIO38, orden **RGB** |
+| Memoria | 16 MB flash QIO · 8 MB PSRAM octal (particiones `default_16MB.csv`: dos apps para OTA) |
+| USB | USB-Serial/JTAG nativo (`/dev/ttyACM0`) |
 
-**Estabilidad**: un watchdog reinicia la placa si el loop queda colgado más de 15 s (no 5 s, porque el servidor
-HTTP puede esperar hasta 5 s a un cliente lento). `/health` muestra el número de arranques (`boots`, en NVS), el
-motivo del último reinicio (`reset_reason`: `poweron`, `sw`, `panic`, `task_wdt`, `brownout`, …) y la memoria
-libre. `POST /debug/hang` (misma auth que `/update`) cuelga el loop a propósito para probar el watchdog.
+## Instalación
 
-`tools/demo-states.sh` recorre todos los estados (`PET_URL=<ip> tools/demo-states.sh`).
+1. **Credenciales** (nunca se suben a git: `include/secrets.h` está en `.gitignore`):
+   ```bash
+   cp include/secrets.example.h include/secrets.h
+   # completar WIFI_SSID / WIFI_PASS (red de 2.4 GHz) y OTA_PASS (contraseña para actualizar por WiFi)
+   ```
+2. **Primer flasheo por USB** ([PlatformIO](https://platformio.org/)):
+   ```bash
+   pio run -t upload
+   ```
+   Desde WSL, primero exponer la placa con `usbipd attach --wsl --busid <BUSID>` (en PowerShell;
+   `usbipd list` muestra el BUSID).
+3. **IP**: al conectarse, la mascota muestra su IP 5 s en pantalla. También responde como `pet.local` (mDNS;
+   desde WSL no resuelve, usar la IP). Conviene reservarla en el DHCP del router.
+4. **Comprobar**: `tools/test_states.sh <ip>` debe terminar en `TODO OK`.
+5. **Hooks**: configurar Claude Code (ver [Hooks de Claude Code](#hooks-de-claude-code)).
+
+### Actualizar por WiFi (OTA)
+
+Después del primer flasheo por USB:
+
+```bash
+tools/ota-upload.sh <ip>     # compila, sube, espera el reinicio y compara el build en /health
+```
+
+- Sube a `POST /update` con basic auth (usuario `pet`, contraseña `OTA_PASS`); el script la lee de
+  `include/secrets.h` (o de `PET_OTA_PASS`) y no la imprime. Sin `OTA_PASS` la OTA queda desactivada.
+- Se alternan las particiones `app0`/`app1` (`/health` → `partition`).
+- **Rollback automático**: una imagen nueva queda `ota_pending: true` hasta pasar 30 s con WiFi y HTTP
+  funcionando. Si se reinicia antes (crash), el bootloader vuelve sola a la imagen anterior; si en 5 min no logra
+  validarse, fuerza el rollback.
+- Es OTA por HTTP y no ArduinoOTA/espota porque espota necesita que la placa se conecte de vuelta al PC, y eso no
+  funciona desde WSL en modo NAT.
+- La contraseña viaja en claro (basic auth sobre HTTP): pensado solo para la red local.
+- El USB (`pio run -t upload`) sigue sirviendo de respaldo.
+
+## API HTTP (puerto 80)
+
+| Método y ruta | Qué hace |
+|---|---|
+| `GET\|POST /state?name=<estado>&msg=<texto>&session=<id>` | Cambia el estado. `msg` opcional (máx. 64 bytes, reemplaza el texto por defecto); `session` opcional (ver abajo). 200 con el JSON de `/health`; 400 si el estado no existe |
+| `GET /health` | Estado y diagnóstico (ver abajo) |
+| `GET /screenshot` | BMP 24 bits 172×320 de lo que muestra la pantalla (~0.3 s) |
+| `POST /sessions/clear` | Olvida todas las sesiones (lo usan las pruebas) |
+| `GET\|POST /update` | OTA (basic auth); lo usa `tools/ota-upload.sh` |
+| `POST /debug/wifi-outage?secs=N` | Simula un corte de WiFi de N s (1–600). Basic auth |
+| `POST /debug/hang` | Cuelga el loop para probar el watchdog (reinicia a los ~15 s). Basic auth |
+
+```bash
+curl "http://<ip>/state?name=working&msg=compilando"
+curl "http://<ip>/health"
+curl -o pet.bmp "http://<ip>/screenshot"
+```
+
+`/health` devuelve:
+
+| Campo | |
+|---|---|
+| `state`, `msg` | lo que se ve en pantalla |
+| `session`, `sessions` | sesión mostrada y lista de sesiones (`id`, `state`, `age_ms`) |
+| `ip`, `rssi` | red |
+| `since_update_ms`, `uptime_ms` | tiempo desde el último `/state` y desde el arranque |
+| `partition`, `ota_pending`, `build` | partición en uso, imagen OTA aún sin validar, fecha de compilación |
+| `dimmed` | pantalla atenuada por reposo |
+| `boots`, `reset_reason` | arranques totales (NVS) y motivo del último reinicio (`poweron`, `sw`, `panic`, `task_wdt`, `brownout`, …) |
+| `heap_free`, `heap_min`, `psram_free` | memoria libre (bytes) |
+
+`/screenshot` reconstruye la imagen (fondo + frame actual del sprite + texto inferior) porque no hay
+framebuffer; mientras se transmite, la animación queda en pausa ~0.3 s.
+
+## Comportamiento
+
+- **Expiración**: `done` → `idle` a los 2 min sin novedades; `working` → `idle` a los 10 min (por si una
+  herramienta larga no dispara hooks); `waiting` no expira.
+- **Varias sesiones**: cada cliente puede mandar `session=<id>` (solo `[A-Za-z0-9._-]`, máx. 40; sin él se usa
+  `default`). Se guardan hasta 8 y se muestra la de mayor prioridad:
+  `waiting` > `error` > `working` > `connecting` > `done` > `idle` (empate: la más reciente). Las expiraciones
+  corren por sesión; una sesión sin novedades se olvida a los 60 min (en `waiting`, a las 4 h). Con más de una
+  sesión activa (no `idle`), debajo del texto aparece "N sesiones activas".
+- **WiFi**: si se pierde la red, 15 s de gracia y después intentos de 20 s con backoff 5→60 s (cuenta regresiva en
+  pantalla). Al volver muestra la IP 5 s y vuelve a mostrar las sesiones tal como estaban (p. ej. `waiting`).
+  Tras un corte largo tarda hasta ~80 s en volver desde que regresa el router.
+- **Reposo**: tras 5 min en `idle` sin recibir estados, la pantalla se atenúa y el LED se apaga; cualquier
+  `/state` la despierta.
+- **Watchdog**: reinicia la placa si el loop queda colgado más de 15 s (no 5 s, porque el servidor HTTP puede
+  esperar hasta 5 s a un cliente lento). La subida OTA lo alimenta.
 
 ## Hooks de Claude Code
 
-`hooks/pet-notify.sh <estado>` avisa a la mascota. Siempre sale con 0 y no imprime nada;
-`working` se envía como mucho cada 20 s por sesión (anti-spam); si falla reintenta una vez (por WiFi ~1 % de
-las conexiones pierden un paquete) y, si la mascota sigue sin responder, se omiten
-los envíos durante 60 s para no demorar a Claude Code. Lee el JSON que Claude Code le pasa por stdin para
-obtener el `session_id` (varias sesiones a la vez) y para detectar `AskUserQuestion`.
+`hooks/pet-notify.sh <estado>` avisa a la mascota. Siempre sale con 0 y no imprime nada (la salida de algunos
+hooks se inyecta como contexto). Lee el JSON que Claude Code le pasa por stdin para obtener el `session_id`
+(varias sesiones a la vez) y para detectar `AskUserQuestion`.
+
+- `working` se envía como mucho cada 20 s por sesión (`PreToolUse`/`PostToolUse` se disparan en cada herramienta).
+- Si falla, reintenta una vez (por WiFi ~1 % de las conexiones pierden un paquete). Si la mascota sigue sin
+  responder, no se intenta durante 60 s, para no demorar a Claude Code (peor caso: ~2 s una vez por minuto).
 
 | Evento | Estado | Por qué |
 |---|---|---|
@@ -128,10 +153,7 @@ obtener el `session_id` (varias sesiones a la vez) y para detectar `AskUserQuest
 ```
 
 Variables opcionales: `PET_WORKING_EVERY` (s entre `working`, 20) y `PET_DOWN_SECS` (pausa si no responde, 60).
-
-**Probarlo**: `tools/test_hook.sh <ip>` prueba el script solo; `tools/test_e2e_hooks.sh <ip>` lanza una sesión
-headless real de Claude Code (consume un poco de uso) y comprueba que su sesión pase por `working` y termine en
-`done`.
+Sin `PET_URL` el script no hace nada.
 
 ### App de escritorio / Claude Code en Windows
 
@@ -143,10 +165,39 @@ sale con 0 en ~1 s y la mascota registra la sesión):
 2. En `%USERPROFILE%\.claude\settings.json`, el mismo bloque de arriba con
    `"command": "bash ~/.claude/pet-notify.sh <estado>"`.
 
-La IP debe ser la de la mascota en la red local (Windows la alcanza directo; desde WSL en modo NAT también).
+## Herramientas y pruebas
+
+| Script | Qué hace |
+|---|---|
+| `tools/ota-upload.sh [ip]` | compila y sube por WiFi |
+| `tools/test_states.sh [ip]` | API: los 6 estados, errores, mensajes largos, sesiones, `/screenshot`, `/update` protegido, sin reinicios |
+| `tools/test_hook.sh [ip]` | el hook: estados, `AskUserQuestion`, debounce, sesiones, mascota caída |
+| `tools/test_wifi.sh [ip] [s]` | corte de WiFi simulado: vuelve sola, sin reiniciar y con el estado previo |
+| `tools/test_e2e_hooks.sh [ip]` | lanza una sesión headless real de Claude Code (consume un poco de uso) y comprueba que su sesión pase por `working` y termine en `done` |
+| `tools/demo-states.sh [s]` | recorre los estados para verlos (`PET_URL=<ip>`) |
+
+Los scripts toman la IP del argumento, de `PET_HOST`/`PET_URL` o usan `pet.local`. Las pruebas silencian los
+hooks reales mientras corren (para que la sesión de Claude Code que las lanza no pise los estados) y dejan la
+mascota en `idle`.
+
+## Solución de problemas
+
+| Síntoma | Qué revisar |
+|---|---|
+| Cuenta regresiva "reintento en Ns" en rojo | no conecta al WiFi: SSID/password en `secrets.h`, red de 2.4 GHz, señal. Reintenta sola |
+| La mascota no cambia con Claude Code | `PET_URL` en el `env` de settings.json; `curl http://<ip>/health` desde la misma máquina; que el script sea ejecutable. Si la mascota estuvo caída, el hook no intenta por 60 s: borrar `~/.cache/pet-notify/down` |
+| La app de escritorio no la mueve | configura los hooks en el settings.json de **Windows** (ver arriba) |
+| Queda en "te necesito" | otra sesión está esperando: ver `sessions` en `/health`. `curl -X POST http://<ip>/sessions/clear` la limpia |
+| `ota-upload.sh`: "rechazó la imagen" / 401 | `OTA_PASS` de `secrets.h` distinto del que tiene el firmware en ejecución: flashear una vez por USB |
+| Tras una OTA volvió el build anterior | la imagen nueva se reinició antes de validarse (30 s): rollback. Ver `reset_reason` y probar por USB con `pio device monitor` |
+| Reinicios inesperados | `/health` → `boots` y `reset_reason` (`task_wdt` = loop colgado, `brownout` = alimentación, `panic` = crash) |
+| `pet.local` no resuelve | desde WSL el mDNS no llega: usar la IP |
+| `/dev/ttyACM0` no aparece en WSL | `usbipd attach --wsl --busid <BUSID>` en PowerShell; o actualizar por OTA |
+| Log serie vacío | el firmware descarta el log si no hay un monitor abierto (para no bloquear el loop): abrir `pio device monitor` antes |
 
 ## Pendiente
 
 - **App de escritorio**: configuración documentada arriba; falta confirmarla desde la app misma (el script se
   probó en Git Bash de Windows, no dentro de la app). Las conversaciones de chat de la app (no Claude Code) no
   tienen hooks.
+- **Transiciones animadas** entre estados: requerirían un framebuffer en PSRAM y rehacer el render.

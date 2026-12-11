@@ -174,3 +174,13 @@ necesitaría un framebuffer en PSRAM y rehacer el render (refactor grande, fuera
 
 **Verificación**: `pio run` sin warnings; OTA; capturas de los 6 estados con una sesión (idénticas a la iteración 2)
 y con 2 y 3 sesiones (línea extra legible, sin pisar el texto); test_states.sh y test_hook.sh OK.
+
+## Iteración 11 — README (backlog #10)
+
+**Hecho**: README reorganizado: captura real de los 6 estados (`docs/estados.png`, hecha con /screenshot),
+instalación paso a paso, OTA, tabla de la API (todas las rutas) y de los campos de /health, comportamiento
+(expiración, sesiones, WiFi, reposo, watchdog), hooks (tabla evento -> estado con motivo, settings.json completo,
+Windows/app de escritorio), tabla de herramientas y pruebas, solución de problemas y pendientes.
+
+**Verificación**: el JSON de ejemplo parsea; todos los scripts citados existen; los datos (tiempos, límites,
+campos) se contrastaron con src/main.cpp y hooks/pet-notify.sh.
