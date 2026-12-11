@@ -184,3 +184,34 @@ Windows/app de escritorio), tabla de herramientas y pruebas, solución de proble
 
 **Verificación**: el JSON de ejemplo parsea; todos los scripts citados existen; los datos (tiempos, límites,
 campos) se contrastaron con src/main.cpp y hooks/pet-notify.sh.
+
+## Iteración 12 — Verificación final y resumen
+
+**Verificación (build final, `Dec 11 2026 18:17:50`, subido por OTA)**
+- `pio run -t clean && pio run`: 0 warnings (ni propios ni de librerías). RAM 17.2 %, flash 31.0 % de una partición.
+- test_states.sh, test_hook.sh, test_wifi.sh (corte de 30 s) y test_e2e_hooks.sh: los cuatro TODO OK seguidos.
+
+### Condición de "terminado"
+- [x] `pio run` sin warnings propios — 0 warnings en compilación limpia.
+- [x] `tools/test_states.sh` y `tools/test_hook.sh` pasan contra el dispositivo — y además test_wifi.sh y
+      test_e2e_hooks.sh.
+- [x] OTA funcionando — HTTP OTA con rollback automático probado (iteración 1); usada en todas las iteraciones.
+- [x] /screenshot disponible y revisado para los 6 estados — iteraciones 2 y 10 (también con varias sesiones).
+- [x] Recuperación tras caída de WiFi probada — cortes simulados de 20/30/45/60/180 s (iteraciones 4–6, 12).
+      No se apagó el router físico (sin acceso); el corte simulado recorre la misma máquina de estados.
+- [x] Varias sesiones soportadas — iteración 5.
+- [x] Hooks documentados y probados — iteración 7 (E2E con la CLI real; script probado en Git Bash de Windows).
+- [x] README actualizado — iteración 11.
+
+### Resumen
+12 iteraciones (de 15). Backlog completo: OTA (#1), /screenshot (#2), pruebas (#3), WiFi (#4), sesiones (#5),
+watchdog (#6), hooks (#7), reposo (#8), pulido visual (#9, parcial: transiciones descartadas con motivo), README (#10).
+Bugs encontrados y corregidos en el camino: `verifyRollbackLater` sin `extern "C"`; estado perdido tras reconectar;
+hook que daba la mascota por caída 60 s por un solo paquete perdido; fallos intermitentes de las pruebas por los
+hooks de la propia sesión.
+
+### Pendiente (para una persona)
+- Configurar los hooks en `%USERPROFILE%\.claude\settings.json` si se quiere usar con la app de escritorio, y
+  confirmarlo desde la app (ver README). Opcional: agregar `SessionEnd -> idle` al settings.json de WSL.
+- Confirmar a ojo el brillo atenuado y el LED apagado del modo reposo (verificado solo por /health).
+- Si se quiere, mover el tag `known-good` al último commit (no se tocó).
