@@ -5,6 +5,7 @@
 //   GET|POST /state?name=<working|connecting|waiting|done|idle|error>&msg=<texto>
 //   GET      /health
 //   GET      /screenshot  (BMP 24 bits 172x320 de lo que muestra la pantalla)
+//   POST     /debug/wifi-outage?secs=N  (simula un corte de WiFi; misma auth que /update)
 //   GET|POST /update   (OTA por HTTP, basic auth usuario "pet" / OTA_PASS; ver README)
 
 #include <Arduino.h>
@@ -119,6 +120,16 @@ static uint32_t backoffMs = BACKOFF_MIN_MS;
 static uint32_t wifiLostAt = 0;
 static bool serverStarted = false;
 static String lastBackoffText;
+// Corte de WiFi simulado (/debug/wifi-outage): mientras dure, los intentos van a un SSID inexistente.
+static constexpr uint32_t OUTAGE_MAX_S = 600;
+static uint32_t outageUntil = 0;
+static bool outageActive = false;
+static bool outageStartPending = false;
+// Estado a recuperar tras una reconexion (la red se cae mientras Claude esta en waiting, etc.).
+static bool haveResume = false;
+static PetState resumeState = PET_IDLE;
+static String resumeMsg;
+static uint32_t resumeLastUpdate = 0;
 
 // ---------------------------------------------------------------- render
 static void drawSpriteFrame(const uint8_t* px) {
@@ -246,7 +257,13 @@ static bool parseState(const String& name, PetState& out) {
 static void stateTimers(uint32_t now) {
   if (pet.ipBanner && (int32_t)(now - pet.ipBannerUntil) >= 0) {
     pet.ipBanner = false;
-    setState(PET_IDLE, "");
+    if (haveResume) {  // reconexion: volver al estado previo al corte, con su antiguedad real
+      haveResume = false;
+      setState(resumeState, resumeMsg);
+      pet.lastUpdate = resumeLastUpdate;
+    } else {
+      setState(PET_IDLE, "");
+    }
     return;
   }
   // lastUpdate puede ser posterior a `now` si un request llego en esta vuelta del loop;
@@ -325,6 +342,7 @@ static void handleState() {
     return;
   }
   pet.ipBanner = false;
+  haveResume = false;  // hay informacion mas nueva que la guardada antes del corte
   setState(s, server.hasArg("msg") ? sanitizeMsg(server.arg("msg")) : String());
   server.send(200, "application/json", "{\"ok\":true," + stateJson().substring(1));
 }
@@ -332,6 +350,7 @@ static void handleState() {
 static void handleHealth() { server.send(200, "application/json", stateJson()); }
 
 static void handleNotFound();
+static void handleWifiOutage();
 
 // ---------------------------------------------------------------- /screenshot
 // No hay framebuffer: la imagen se reconstruye con fondo + frame actual del sprite (x3) +
@@ -400,7 +419,11 @@ static void handleNotFound() {
 static void wifiStartAttempt(uint32_t now) {
   Serial.println("[wifi] conectando...");
   WiFi.disconnect();
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  if (outageActive) {
+    WiFi.begin("pet-corte-simulado", "no-existe");  // simula router apagado
+  } else {
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+  }
   netPhase = NET_CONNECTING;
   netPhaseAt = now;
   pet.ipBanner = false;
@@ -425,6 +448,7 @@ static void onWifiUp(uint32_t now) {
     server.on("/state", HTTP_ANY, handleState);
     server.on("/health", HTTP_GET, handleHealth);
     server.on("/screenshot", HTTP_GET, handleScreenshot);
+    server.on("/debug/wifi-outage", HTTP_POST, handleWifiOutage);
     server.onNotFound(handleNotFound);
 #ifdef OTA_PASS
     otaServer.setup(&server, "/update", "pet", OTA_PASS);
@@ -437,7 +461,36 @@ static void onWifiUp(uint32_t now) {
   pet.ipBannerUntil = now + IP_BANNER_MS;
 }
 
+static void outageTick(uint32_t now) {
+  if (outageStartPending) {  // se aplica en el loop, despues de haber respondido el request
+    outageStartPending = false;
+    outageActive = true;
+    Serial.println("[wifi] corte simulado: inicio");
+    WiFi.begin("pet-corte-simulado", "no-existe");
+  } else if (outageActive && (int32_t)(now - outageUntil) >= 0) {
+    outageActive = false;
+    Serial.println("[wifi] corte simulado: fin");
+  }
+}
+
+static void handleWifiOutage() {
+#ifdef OTA_PASS
+  if (!server.authenticate("pet", OTA_PASS)) { server.requestAuthentication(); return; }
+  long secs = server.hasArg("secs") ? server.arg("secs").toInt() : 0;
+  if (secs < 1 || secs > (long)OUTAGE_MAX_S) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"secs debe ser 1..600\"}");
+    return;
+  }
+  outageUntil = millis() + secs * 1000UL;
+  outageStartPending = true;
+  server.send(200, "application/json", "{\"ok\":true,\"secs\":" + String(secs) + "}");
+#else
+  handleNotFound();
+#endif
+}
+
 static void netTick(uint32_t now) {
+  outageTick(now);
   bool connected = WiFi.status() == WL_CONNECTED;
   switch (netPhase) {
     case NET_CONNECTING:
@@ -473,6 +526,12 @@ static void netTick(uint32_t now) {
         wifiLostAt = now ? now : 1;
         Serial.println("[wifi] conexion perdida");
       } else if (now - wifiLostAt >= WIFI_LOST_GRACE_MS) {
+        if (!pet.ipBanner) {
+          haveResume = true;
+          resumeState = pet.state;
+          resumeMsg = pet.msg;
+          resumeLastUpdate = pet.lastUpdate;
+        }
         wifiStartAttempt(now);
       }
       break;

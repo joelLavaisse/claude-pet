@@ -64,6 +64,12 @@ mDNS: `pet.local` (desde WSL no resuelve; usar la IP).
 | idle | zzz | naranja tenue fijo |
 | error | algo falló | rojo parpadeando |
 
+**WiFi**: si se pierde la red, espera 15 s de gracia y reintenta (intentos de 20 s con backoff 5→60 s, con la
+cuenta regresiva en pantalla). Al volver muestra la IP 5 s y **recupera el estado que tenía antes del corte**
+(p. ej. `waiting`). Tras un corte largo tarda hasta ~80 s en volver desde que regresa el router.
+`tools/test_wifi.sh <ip> [segundos]` lo prueba con un corte simulado (`POST /debug/wifi-outage?secs=N`, con la
+misma auth que `/update`: los intentos de conexión van a un SSID inexistente durante N segundos).
+
 `tools/demo-states.sh` recorre todos los estados (`PET_URL=<ip> tools/demo-states.sh`).
 
 ## Hooks de Claude Code

@@ -60,3 +60,23 @@ si pasa, repetir o correr con los hooks desactivados.
   eran correctos). Se agregó `tools/quiet_hooks.sh`: ambos scripts marcan la mascota como "caída" en la caché real del
   hook durante la prueba (los hooks reales no envían nada) y restauran la marca al salir. 3 corridas seguidas de
   ambos scripts: TODO OK. A partir de ahora se verifica el código de salida, no la última línea.
+
+## Iteración 4 — Recuperación de WiFi (backlog #4)
+
+**Hecho**
+- `POST /debug/wifi-outage?secs=N` (1..600, basic auth `pet`/`OTA_PASS`; sin OTA_PASS da 404): durante N s los
+  intentos de conexión van a un SSID inexistente, que es lo que ve la placa con el router apagado. Así se ejercita
+  el camino real: gracia 15 s -> intento 20 s -> backoff -> reconexión. El corte empieza en el loop, después de
+  responder el request.
+- Bug encontrado y corregido: tras reconectar, la mascota mostraba la IP y pasaba a `idle`, perdiendo el estado
+  previo (`waiting` no expira, así que se perdía un "te necesito"). Ahora se guarda el estado al iniciar la
+  reconexión y se restaura tras el banner de IP con su `lastUpdate` original (done/working siguen expirando a
+  tiempo). Un `/state` nuevo descarta lo guardado.
+- `tools/test_wifi.sh [ip] [secs]`: auth del endpoint, sin red durante el corte, tiempo de vuelta, sin reinicio,
+  estado `waiting` restaurado, /state operativo.
+
+**Verificación**: `pio run` sin warnings; OTA; test_wifi.sh con 60 s (vuelve 14 s tras el fin) y 180 s (vuelve 71 s
+tras el fin, por el backoff máximo de 60 s): TODO OK; test_states.sh y test_hook.sh: TODO OK.
+
+**Decisión**: no se bajó BACKOFF_MAX_MS (60 s); ~1 min de demora tras un corte largo es aceptable y evita insistir.
+No se probó un apagado físico del router (no hay acceso): el corte simulado recorre la misma máquina de estados.
