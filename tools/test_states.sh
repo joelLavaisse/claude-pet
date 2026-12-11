@@ -8,6 +8,10 @@
 set -u
 HOST="${1:-${PET_HOST:-pet.local}}"
 BASE="http://$HOST"
+. "$(dirname "$0")/quiet_hooks.sh"
+tmp=""
+trap 'rm -f "$tmp"; quiet_hooks_end' EXIT
+quiet_hooks_start
 STATES=(working connecting waiting done idle error)
 fail=0
 
@@ -61,7 +65,7 @@ done
 if [ -z "$missing" ]; then echo "ok    /health con todos los campos"; else echo "FAIL  /health sin:$missing"; fail=1; fi
 
 # /screenshot: BMP de 172x320 24 bits, rápido
-tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
+tmp=$(mktemp)
 res=$(curl -s -m 5 -o "$tmp" -w '%{http_code} %{time_total}' "$BASE/screenshot")
 size=$(wc -c <"$tmp" | tr -d ' ')
 magic=$(head -c 2 "$tmp")

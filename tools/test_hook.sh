@@ -4,11 +4,13 @@
 
 set -u
 HOST="${1:-${PET_HOST:-pet.local}}"
+. "$(dirname "$0")/quiet_hooks.sh"
+quiet_hooks_start
 HOOK="$(cd "$(dirname "$0")/.." && pwd)/hooks/pet-notify.sh"
 export PET_URL="$HOST"
 CACHE="$(mktemp -d)"
 export XDG_CACHE_HOME="$CACHE"
-trap 'rm -rf "$CACHE" "${CACHE2:-}"' EXIT
+trap 'rm -rf "$CACHE" "${CACHE2:-}"; quiet_hooks_end' EXIT
 fail=0
 
 current() { curl -s -m 5 "http://$HOST/health" | grep -oE '"state" *: *"[a-z]+"' | cut -d'"' -f4; }

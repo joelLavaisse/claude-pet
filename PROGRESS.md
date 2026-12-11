@@ -55,3 +55,8 @@ credenciales devuelva 401. `test_hook.sh` no usa la API nueva: sin cambios.
 **Riesgo conocido**: los hooks de la propia sesión de Claude Code que corre las pruebas también envían estados a la
 mascota (PET_URL está en settings.json). El debounce de 20 s lo limita, pero puede causar un fallo intermitente;
 si pasa, repetir o correr con los hooks desactivados.
+- Corrección posterior (mismo número de iteración): una corrida de test_hook.sh falló de forma intermitente
+  justo por ese riesgo (el commit a0c00e6 se hizo tras un `| tail` que ocultó el código de salida; los scripts en sí
+  eran correctos). Se agregó `tools/quiet_hooks.sh`: ambos scripts marcan la mascota como "caída" en la caché real del
+  hook durante la prueba (los hooks reales no envían nada) y restauran la marca al salir. 3 corridas seguidas de
+  ambos scripts: TODO OK. A partir de ahora se verifica el código de salida, no la última línea.
