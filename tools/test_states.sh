@@ -3,7 +3,7 @@
 # Uso: tools/test_states.sh [ip-o-host]     (por defecto $PET_HOST o pet.local)
 # API: GET|POST /state?name=<estado>&msg=<texto>
 #      GET /health -> {"state","msg","ip","since_update_ms","uptime_ms","rssi","partition","ota_pending","build",
-#                      "boots","reset_reason","heap_free","heap_min","psram_free",
+#                      "dimmed","boots","reset_reason","heap_free","heap_min","psram_free",
 #                      "session","sessions":[{"id","state","age_ms"}]}
 #      POST /sessions/clear
 #      GET /screenshot -> BMP 24 bits 172x320;  POST /update (OTA, basic auth)
@@ -64,7 +64,7 @@ fi
 # /health trae todos los campos documentados
 body=$(curl -s -m 5 "$BASE/health")
 missing=""
-for k in state msg ip since_update_ms uptime_ms rssi partition ota_pending build boots reset_reason heap_free heap_min psram_free session sessions; do
+for k in state msg ip since_update_ms uptime_ms rssi partition ota_pending build dimmed boots reset_reason heap_free heap_min psram_free session sessions; do
   echo "$body" | grep -q "\"$k\"" || missing="$missing $k"
 done
 if [ -z "$missing" ]; then echo "ok    /health con todos los campos"; else echo "FAIL  /health sin:$missing"; fail=1; fi

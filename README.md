@@ -45,7 +45,7 @@ tools/ota-upload.sh <ip>     # compila, sube, espera el reinicio y muestra /heal
 ```bash
 curl "http://<ip>/state?name=working&msg=texto%20opcional&session=abc"   # GET o POST; session opcional
 curl "http://<ip>/health"   # estado, msg, ip, uptime, rssi, partition, ota_pending, build,
-                            # boots, reset_reason, heap_free, heap_min, psram_free, session, sessions
+                            # dimmed, boots, reset_reason, heap_free, heap_min, psram_free, session, sessions
 curl -o pet.bmp "http://<ip>/screenshot"   # captura BMP 172x320 de la pantalla (~0.3 s)
 ```
 
@@ -76,6 +76,9 @@ cuenta regresiva en pantalla). Al volver muestra la IP 5 s y **recupera el estad
 (p. ej. `waiting`). Tras un corte largo tarda hasta ~80 s en volver desde que regresa el router.
 `tools/test_wifi.sh <ip> [segundos]` lo prueba con un corte simulado (`POST /debug/wifi-outage?secs=N`, con la
 misma auth que `/update`: los intentos de conexión van a un SSID inexistente durante N segundos).
+
+**Reposo**: tras 5 min en `idle` sin recibir estados, la pantalla se atenúa y el LED se apaga
+(`/health` → `dimmed: true`); cualquier `/state` la despierta.
 
 **Estabilidad**: un watchdog reinicia la placa si el loop queda colgado más de 15 s (no 5 s, porque el servidor
 HTTP puede esperar hasta 5 s a un cliente lento). `/health` muestra el número de arranques (`boots`, en NVS), el

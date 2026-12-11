@@ -136,3 +136,17 @@ test_wifi.sh (20 s): TODO OK. Memoria: heap libre ~218 KB, mínimo ~201 KB, PSRA
 **Decisiones**: no se modificó ningún settings.json del usuario (ni WSL ni Windows): configuración personal fuera
 del repo; queda documentada. No se pudo probar dentro de la app de escritorio (no hay forma de manejar su interfaz
 desde aquí): anotado como pendiente en el README.
+
+## Iteración 8 — Energía y confort (backlog #8)
+
+**Hecho**: `powerTick()`: tras `IDLE_DIM_MS` (5 min) en idle sin recibir estados, brillo 200 -> 12 y LED apagado;
+cualquier `/state` (incluso otro `idle`) lo despierta. /health suma `dimmed`. `-DIDLE_DIM_MS_OVERRIDE=<ms>` permite
+probarlo rápido sin tocar platformio.ini.
+
+**Verificación**: `pio run` sin warnings; build de prueba con 10 s por OTA: idle -> `dimmed:true` a los ~10 s,
+`working` -> `dimmed:false`, `idle` nuevo -> `dimmed:false`; vuelta al build normal por OTA; test_states.sh (con
+`dimmed`) OK. El brillo y el LED apagado no se pudieron ver (sin cámara): se verificó el estado por /health.
+
+**Falló**: test_hook.sh falló 1 de cada ~4 corridas. Causa medida: ~1.3 % de las conexiones tardan ~1 s en conectar
+(retransmisión del SYN por WiFi), y el hook usa `--connect-timeout 0.5`: con un solo paquete perdido marca la
+mascota como caída y descarta todo durante 60 s. Bug del hook, preexistente: se corrige en la iteración 9.

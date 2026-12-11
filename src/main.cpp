@@ -37,10 +37,17 @@ static constexpr int TEXT_Y = 232;  // tercio inferior
 static constexpr int TEXT_H = 40;
 static constexpr int TEXT_MAX_W = SCREEN_W - 8;
 static constexpr uint8_t BRIGHTNESS = 200;
+static constexpr uint8_t DIM_BRIGHTNESS = 12;  // pantalla atenuada tras un rato en idle
 
 // ---------------------------------------------------------------- tiempos
 static constexpr uint32_t DONE_TO_IDLE_MS = 2UL * 60 * 1000;
 static constexpr uint32_t WORKING_TO_IDLE_MS = 10UL * 60 * 1000;
+// Tras este tiempo en idle sin recibir estados: pantalla atenuada y LED apagado.
+#ifdef IDLE_DIM_MS_OVERRIDE  // solo para pruebas (PLATFORMIO_BUILD_FLAGS=-DIDLE_DIM_MS_OVERRIDE=10000)
+static constexpr uint32_t IDLE_DIM_MS = IDLE_DIM_MS_OVERRIDE;
+#else
+static constexpr uint32_t IDLE_DIM_MS = 5UL * 60 * 1000;
+#endif
 static constexpr uint32_t IP_BANNER_MS = 5000;
 static constexpr uint32_t WIFI_ATTEMPT_MS = 20000;
 static constexpr uint32_t WIFI_LOST_GRACE_MS = 15000;
@@ -126,6 +133,7 @@ struct Pet {
 } pet;
 
 static uint32_t ledLastTick = 0;
+static bool dimmed = false;
 static uint32_t ledLastColor = 0xFFFFFFFF;
 
 enum NetPhase { NET_CONNECTING, NET_BACKOFF, NET_UP };
@@ -243,6 +251,13 @@ static void ledTick(uint32_t now) {
   if (now - ledLastTick < LED_TICK_MS) return;
   ledLastTick = now;
   const LedStyle& st = LED_STYLES[pet.state];
+  if (dimmed) {
+    if (ledLastColor != 0) {
+      ledLastColor = 0;
+      rgbLedWriteOrdered(LED_PIN, LED_COLOR_ORDER_RGB, 0, 0, 0);
+    }
+    return;
+  }
   int32_t inState = static_cast<int32_t>(now - pet.stateSince);
   uint16_t lv = ledLevel(st, inState > 0 ? inState : 0);
   uint8_t r = st.r * lv / 255, g = st.g * lv / 255, b = st.b * lv / 255;
@@ -357,6 +372,18 @@ static void stateTimers(uint32_t now) {
   if (changed) refreshDisplay();
 }
 
+// Atenua la pantalla y apaga el LED tras IDLE_DIM_MS en idle sin novedades; vuelve con cualquier estado.
+static void powerTick(uint32_t now) {
+  uint32_t lastActivity = (int32_t)(pet.lastUpdate - pet.stateSince) > 0 ? pet.lastUpdate : pet.stateSince;
+  int32_t quiet = static_cast<int32_t>(now - lastActivity);
+  bool wantDim = pet.state == PET_IDLE && quiet >= (int32_t)IDLE_DIM_MS;
+  if (wantDim == dimmed) return;
+  dimmed = wantDim;
+  lcd.setBrightness(dimmed ? DIM_BRIGHTNESS : BRIGHTNESS);
+  ledLastColor = 0xFFFFFFFF;  // fuerza a ledTick a reescribir el color
+  Serial.printf("[power] %s\n", dimmed ? "atenuada" : "normal");
+}
+
 // ---------------------------------------------------------------- HTTP
 static String jsonEscape(const String& s) {
   String o;
@@ -428,6 +455,7 @@ static String stateJson() {
   j += ",\"partition\":\"" + String(part ? part->label : "?") + "\"";
   j += ",\"ota_pending\":" + String(otaPendingVerify ? "true" : "false");
   j += ",\"build\":\"" __DATE__ " " __TIME__ "\"";
+  j += ",\"dimmed\":" + String(dimmed ? "true" : "false");
   j += ",\"boots\":" + String(bootCount);
   j += ",\"reset_reason\":\"" + String(resetReasonName(resetReason)) + "\"";
   j += ",\"heap_free\":" + String(ESP.getFreeHeap());
@@ -763,6 +791,7 @@ void loop() {
   if (serverStarted) server.handleClient();
   stateTimers(now);
   otaTick(now);
+  powerTick(now);
   renderTick(now);
   ledTick(now);
   delay(1);  // cede CPU a las tareas de WiFi; no afecta los tiempos de animacion
