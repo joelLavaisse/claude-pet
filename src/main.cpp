@@ -132,6 +132,8 @@ struct Pet {
   uint32_t stateSince = 0;  // millis() del ultimo cambio de estado (fase del LED)
 } pet;
 
+static uint8_t activeSessions = 0;  // sesiones que no estan en idle (se indica si hay mas de una)
+static bool netOverride();
 static uint32_t ledLastTick = 0;
 static bool dimmed = false;
 static uint32_t ledLastColor = 0xFFFFFFFF;
@@ -197,10 +199,19 @@ static String fitText(const String& in) {
   return s + "...";
 }
 
-static void drawText(const String& text, uint16_t color) {
+static constexpr uint16_t SUBTEXT_COLOR = 0x955B;  // gris azulado de la paleta
+
+// Texto inferior; con `sub`, el principal sube y debajo va una linea chica.
+static void drawText(const String& text, uint16_t color, const String& sub = String()) {
   textSpr.fillScreen(SPRITE_PALETTE[0]);
+  textSpr.setFont(&fonts::efontJA_16);
   textSpr.setTextColor(color);
-  textSpr.drawString(fitText(text), SCREEN_W / 2, TEXT_H / 2);
+  textSpr.drawString(fitText(text), SCREEN_W / 2, sub.length() ? 13 : TEXT_H / 2);
+  if (sub.length()) {
+    textSpr.setFont(&fonts::efontJA_12);
+    textSpr.setTextColor(SUBTEXT_COLOR);
+    textSpr.drawString(sub, SCREEN_W / 2, 32);
+  }
   textSpr.pushSprite(0, TEXT_Y);
 }
 
@@ -221,7 +232,9 @@ static void renderTick(uint32_t now) {
     pet.redrawSprite = false;
   }
   if (pet.redrawText) {
-    drawText(currentText(), STATE_COLOR[pet.state]);
+    String sub;
+    if (activeSessions > 1 && !netOverride()) sub = String(activeSessions) + " sesiones activas";
+    drawText(currentText(), STATE_COLOR[pet.state], sub);
     pet.redrawText = false;
   }
 }
@@ -304,6 +317,12 @@ static void refreshDisplay() {
     if (pi > pb || (pi == pb && (int32_t)(sessions[i].updatedAt - sessions[best].updatedAt) > 0)) best = i;
   }
   shownSession = best;
+  uint8_t active = 0;
+  for (int i = 0; i < MAX_SESSIONS; i++) active += sessions[i].used && sessions[i].state != PET_IDLE;
+  if (active != activeSessions) {
+    activeSessions = active;
+    pet.redrawText = true;
+  }
   if (netOverride()) return;
   PetState st = best >= 0 ? sessions[best].state : PET_IDLE;
   const String& msg = best >= 0 ? sessions[best].msg : String();

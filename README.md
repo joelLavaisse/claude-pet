@@ -59,6 +59,7 @@ Estados: `working`, `connecting`, `waiting`, `done`, `idle`, `error`.
 `default`). La mascota guarda hasta 8 sesiones y muestra la de mayor prioridad:
 `waiting` > `error` > `working` > `connecting` > `done` > `idle` (empate: la más reciente). Los tiempos de
 arriba corren por sesión; una sesión sin novedades se olvida a los 60 min (si está en `waiting`, a las 4 h).
+Con más de una sesión activa (no `idle`), debajo del texto aparece "N sesiones activas".
 `/health` lista las sesiones (`sessions`) y cuál se muestra (`session`); `POST /sessions/clear` las borra todas.
 mDNS: `pet.local` (desde WSL no resuelve; usar la IP).
 

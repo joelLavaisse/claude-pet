@@ -160,3 +160,17 @@ mascota como caída y descarta todo durante 60 s. Bug del hook, preexistente: se
 
 **Verificación**: test_hook.sh 10 de 10 corridas OK (antes ~1 de 4 fallaba); IP que no contesta: 1.07 s la primera vez
 (dos intentos de 0.5 s) y 0.02 s las siguientes (marca "caída"); test_states.sh OK.
+
+## Iteración 10 — Pulido visual (backlog #9)
+
+**Revisión**: capturas de los 6 estados: texto legible, colores y layout correctos; la velocidad de las animaciones
+se dejó como está (no se puede juzgar mejor sin ver el aparato).
+
+**Hecho**: con más de una sesión activa (no idle), una segunda línea chica (efontJA_12, gris) indica
+"N sesiones activas" y el texto principal sube; con una sola sesión la pantalla queda igual que antes.
+
+**Descartado**: transiciones animadas entre estados: el sprite se dibuja directo al LCD fila por fila; un fundido
+necesitaría un framebuffer en PSRAM y rehacer el render (refactor grande, fuera de "una mejora pequeña").
+
+**Verificación**: `pio run` sin warnings; OTA; capturas de los 6 estados con una sesión (idénticas a la iteración 2)
+y con 2 y 3 sesiones (línea extra legible, sin pisar el texto); test_states.sh y test_hook.sh OK.
