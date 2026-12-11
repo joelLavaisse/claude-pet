@@ -117,3 +117,22 @@ personal fuera del repo).
 `reset_reason: task_wdt`, `boots` +1, sin rollback (imagen ya validada); otra OTA con el watchdog activo -> reset
 `sw` (la subida no dispara el watchdog); test_states.sh (ahora comprueba los campos nuevos), test_hook.sh y
 test_wifi.sh (20 s): TODO OK. Memoria: heap libre ~218 KB, mínimo ~201 KB, PSRAM ~8.0 MB.
+
+## Iteración 7 — Hooks: documentación y prueba (backlog #7)
+
+**Hecho**
+- README: tabla evento -> estado con el motivo de cada uno, `settings.json` completo listo para copiar (validado
+  como JSON), variables opcionales, y sección para la app de escritorio / Claude Code en Windows.
+- `tools/test_e2e_hooks.sh`: lanza `claude -p` (haiku, un `echo`) con la configuración real de hooks y registra
+  en /health la secuencia de estados de SU sesión.
+
+**Verificación**
+- E2E con la CLI real en WSL: sesión 5f3535d0-…: `idle -> working -> done` (SessionStart, UserPromptSubmit/
+  PreToolUse, Stop). TODO OK.
+- App de escritorio: su `%USERPROFILE%\.claude\settings.json` no tiene hooks ni PET_URL, así que hoy no avisa
+  a la mascota. Se probó el mismo script en Git Bash de Windows (lo que ejecutaría la app): sale con 0 en ~1 s y
+  la mascota registró la sesión en `waiting` (AskUserQuestion).
+
+**Decisiones**: no se modificó ningún settings.json del usuario (ni WSL ni Windows): configuración personal fuera
+del repo; queda documentada. No se pudo probar dentro de la app de escritorio (no hay forma de manejar su interfaz
+desde aquí): anotado como pendiente en el README.

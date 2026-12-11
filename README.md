@@ -87,30 +87,61 @@ libre. `POST /debug/hang` (misma auth que `/update`) cuelga el loop a propósito
 ## Hooks de Claude Code
 
 `hooks/pet-notify.sh <estado>` avisa a la mascota. Siempre sale con 0 y no imprime nada;
-`working` se envía como mucho cada 20 s (anti-spam), y si la mascota no responde se omiten
-los envíos durante 60 s para no demorar a Claude Code.
+`working` se envía como mucho cada 20 s por sesión (anti-spam), y si la mascota no responde se omiten
+los envíos durante 60 s para no demorar a Claude Code. Lee el JSON que Claude Code le pasa por stdin para
+obtener el `session_id` (varias sesiones a la vez) y para detectar `AskUserQuestion`.
 
-Configuración en `~/.claude/settings.json` (nivel usuario):
+| Evento | Estado | Por qué |
+|---|---|---|
+| `SessionStart` | idle | la sesión existe pero no hace nada |
+| `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working | `PostToolUse` también saca a la mascota de `waiting` al aprobar un permiso |
+| `PreToolUse` de `AskUserQuestion` | waiting | el script lo cambia solo: la pregunta se ve al instante |
+| `PermissionRequest` | waiting | aparece un permiso |
+| `Notification` (matcher `permission_prompt\|elicitation_dialog`) | waiting | respaldo; llega varios segundos tarde. Sin `idle_prompt`, para que "listo" no pase a "te necesito" al minuto |
+| `Stop` | done | |
+| `StopFailure` | error | |
+| `SessionEnd` | idle | recomendado: una sesión cerrada mientras esperaba no queda en "te necesito" (se olvidaría sola a las 4 h) |
 
-| Evento | Estado |
-|---|---|
-| `SessionStart` | idle |
-| `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working |
-| `PermissionRequest`, `Notification` (matcher `permission_prompt\|elicitation_dialog`) | waiting |
-| `Stop` | done |
-| `StopFailure` | error |
-| `SessionEnd` (recomendado) | idle |
+`~/.claude/settings.json` (nivel usuario; cambiar la ruta y la IP):
 
-Más `"env": { "PET_URL": "<ip>" }`. El script toma el `session_id` del JSON que Claude Code le pasa por stdin,
-así que con varias terminales abiertas a la vez la mascota muestra la que más importa (si una espera tu
-respuesta, se ve "te necesito" aunque otra esté trabajando). `SessionEnd → idle` evita que una sesión cerrada
-mientras esperaba siga mostrando "te necesito" (se olvidaría sola a las 4 h). El script manda `waiting` (no `working`) en el `PreToolUse`
-de `AskUserQuestion`, para que la mascota cambie apenas aparece una pregunta; `PermissionRequest`
-hace lo mismo con los permisos. `Notification` queda como respaldo: llega varios segundos tarde. `PostToolUse` saca a la mascota de `waiting` cuando aprobás
-un permiso. `Notification` no incluye `idle_prompt` para que "listo" no pase a "te necesito"
-al minuto de terminar.
+```json
+{
+  "env": { "PET_URL": "192.168.1.50" },
+  "hooks": {
+    "SessionStart":      [{ "hooks": [{ "type": "command", "command": "/ruta/a/pet/hooks/pet-notify.sh idle" }] }],
+    "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "/ruta/a/pet/hooks/pet-notify.sh working" }] }],
+    "PreToolUse":        [{ "hooks": [{ "type": "command", "command": "/ruta/a/pet/hooks/pet-notify.sh working" }] }],
+    "PostToolUse":       [{ "hooks": [{ "type": "command", "command": "/ruta/a/pet/hooks/pet-notify.sh working" }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "/ruta/a/pet/hooks/pet-notify.sh waiting" }] }],
+    "Notification":      [{ "matcher": "permission_prompt|elicitation_dialog",
+                            "hooks": [{ "type": "command", "command": "/ruta/a/pet/hooks/pet-notify.sh waiting" }] }],
+    "Stop":              [{ "hooks": [{ "type": "command", "command": "/ruta/a/pet/hooks/pet-notify.sh done" }] }],
+    "StopFailure":       [{ "hooks": [{ "type": "command", "command": "/ruta/a/pet/hooks/pet-notify.sh error" }] }],
+    "SessionEnd":        [{ "hooks": [{ "type": "command", "command": "/ruta/a/pet/hooks/pet-notify.sh idle" }] }]
+  }
+}
+```
+
+Variables opcionales: `PET_WORKING_EVERY` (s entre `working`, 20) y `PET_DOWN_SECS` (pausa si no responde, 60).
+
+**Probarlo**: `tools/test_hook.sh <ip>` prueba el script solo; `tools/test_e2e_hooks.sh <ip>` lanza una sesión
+headless real de Claude Code (consume un poco de uso) y comprueba que su sesión pase por `working` y termine en
+`done`.
+
+### App de escritorio / Claude Code en Windows
+
+La app de escritorio y Claude Code nativo de Windows leen `%USERPROFILE%\.claude\settings.json`, **no** el de
+WSL, así que necesitan su propia configuración. El script funciona tal cual en Git Bash de Windows (probado:
+sale con 0 en ~1 s y la mascota registra la sesión):
+
+1. Copiar `hooks/pet-notify.sh` a `%USERPROFILE%\.claude\pet-notify.sh`.
+2. En `%USERPROFILE%\.claude\settings.json`, el mismo bloque de arriba con
+   `"command": "bash ~/.claude/pet-notify.sh <estado>"`.
+
+La IP debe ser la de la mascota en la red local (Windows la alcanza directo; desde WSL en modo NAT también).
 
 ## Pendiente
 
-- **Fase 3 — app de escritorio de Claude:** quizá no tenga hooks. Investigar cómo detectar su
-  actividad (proceso/ventana en Windows, logs locales, extensiones/MCP, etc.).
+- **App de escritorio**: configuración documentada arriba; falta confirmarla desde la app misma (el script se
+  probó en Git Bash de Windows, no dentro de la app). Las conversaciones de chat de la app (no Claude Code) no
+  tienen hooks.
