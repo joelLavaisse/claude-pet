@@ -42,3 +42,16 @@ de a 4 filas. Se puede desactivar con `SCREENSHOT_ENABLED`.
 en su lugar. test_states.sh y test_hook.sh: TODO OK.
 
 **Queda**: backlog #3 (pruebas) ya pasa contra el hardware desde la iteración 1; siguiente: recuperación de WiFi.
+
+## Iteración 3 — Pruebas contra el hardware (backlog #3)
+
+**Hecho**: ambos scripts ya pasaban contra el dispositivo real desde la iteración 1 (no hubo que corregir nada en
+firmware ni hook). Como las iteraciones 1 y 2 ampliaron la API, `tools/test_states.sh` ahora también comprueba:
+todos los campos de /health, /screenshot (cabecera BM, 165174 bytes, 172x320, tiempo) y que /update sin
+credenciales devuelva 401. `test_hook.sh` no usa la API nueva: sin cambios.
+
+**Verificación**: test_states.sh y test_hook.sh: TODO OK.
+
+**Riesgo conocido**: los hooks de la propia sesión de Claude Code que corre las pruebas también envían estados a la
+mascota (PET_URL está en settings.json). El debounce de 20 s lo limita, pero puede causar un fallo intermitente;
+si pasa, repetir o correr con los hooks desactivados.

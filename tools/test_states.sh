@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Recorre los 6 estados de la mascota y comprueba que /health los refleja.
 # Uso: tools/test_states.sh [ip-o-host]     (por defecto $PET_HOST o pet.local)
-# API: GET|POST /state?name=<estado>&msg=<texto>  y  GET /health -> {"state","msg","ip","since_update_ms","uptime_ms","rssi"}
+# API: GET|POST /state?name=<estado>&msg=<texto>
+#      GET /health -> {"state","msg","ip","since_update_ms","uptime_ms","rssi","partition","ota_pending","build"}
+#      GET /screenshot -> BMP 24 bits 172x320;  POST /update (OTA, basic auth)
 
 set -u
 HOST="${1:-${PET_HOST:-pet.local}}"
@@ -49,6 +51,30 @@ else
     echo "ok    mensaje largo aceptado (sin python3 para validar JSON)"
   fi
 fi
+
+# /health trae todos los campos documentados
+body=$(curl -s -m 5 "$BASE/health")
+missing=""
+for k in state msg ip since_update_ms uptime_ms rssi partition ota_pending build; do
+  echo "$body" | grep -q "\"$k\"" || missing="$missing $k"
+done
+if [ -z "$missing" ]; then echo "ok    /health con todos los campos"; else echo "FAIL  /health sin:$missing"; fail=1; fi
+
+# /screenshot: BMP de 172x320 24 bits, rápido
+tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
+res=$(curl -s -m 5 -o "$tmp" -w '%{http_code} %{time_total}' "$BASE/screenshot")
+size=$(wc -c <"$tmp" | tr -d ' ')
+magic=$(head -c 2 "$tmp")
+dims=$(od -An -tu4 -j18 -N8 "$tmp" | tr -s ' ' | sed 's/^ //')
+if [ "${res%% *}" = 200 ] && [ "$magic" = BM ] && [ "$size" = 165174 ] && [ "$dims" = "172 320" ]; then
+  echo "ok    /screenshot BMP 172x320 (${res#* }s)"
+else
+  echo "FAIL  /screenshot: HTTP ${res%% *}, magic '$magic', $size bytes, dims '$dims'"; fail=1
+fi
+
+# /update sin credenciales: debe pedir autenticación (no tocar el firmware)
+code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$BASE/update")
+if [ "$code" = "401" ]; then echo "ok    /update protegido"; else echo "FAIL  /update sin auth devolvió HTTP $code (se esperaba 401)"; fail=1; fi
 
 # Sin reinicios durante la prueba
 uptime_after=$(get_uptime)
