@@ -4,6 +4,7 @@
 // API HTTP (puerto 80):
 //   GET|POST /state?name=<working|connecting|waiting|done|idle|error>&msg=<texto>
 //   GET      /health
+//   GET      /screenshot  (BMP 24 bits 172x320 de lo que muestra la pantalla)
 //   GET|POST /update   (OTA por HTTP, basic auth usuario "pet" / OTA_PASS; ver README)
 
 #include <Arduino.h>
@@ -330,6 +331,67 @@ static void handleState() {
 
 static void handleHealth() { server.send(200, "application/json", stateJson()); }
 
+static void handleNotFound();
+
+// ---------------------------------------------------------------- /screenshot
+// No hay framebuffer: la imagen se reconstruye con fondo + frame actual del sprite (x3) +
+// contenido de textSpr. Se envia como BMP 24 bits, de a pocas filas (bloquea el loop ~0.2 s).
+static constexpr bool SCREENSHOT_ENABLED = true;
+static constexpr int BMP_ROW_BYTES = SCREEN_W * 3;  // 516, ya es multiplo de 4 (sin relleno)
+static constexpr int BMP_ROWS_PER_CHUNK = 4;
+static_assert(BMP_ROW_BYTES % 4 == 0, "las filas BMP necesitarian relleno");
+
+static inline void put565(uint8_t* p, uint16_t c) {  // RGB565 nativo -> BGR888 (orden BMP)
+  uint8_t r = (c >> 11) & 0x1F, g = (c >> 5) & 0x3F, b = c & 0x1F;
+  p[0] = (b << 3) | (b >> 2);
+  p[1] = (g << 2) | (g >> 4);
+  p[2] = (r << 3) | (r >> 2);
+}
+
+static uint16_t screenPixel(int x, int y, const uint8_t* frame) {
+  if (x >= SPR_X && x < SPR_X + SPR_W && y >= SPR_Y && y < SPR_Y + SPR_H) {
+    uint8_t idx = frame[((y - SPR_Y) / SCALE) * SPRITE_W + (x - SPR_X) / SCALE];
+    return SPRITE_PALETTE[idx < SPRITE_PALETTE_SIZE ? idx : 0];
+  }
+  if (y >= TEXT_Y && y < TEXT_Y + TEXT_H) return textSpr.readPixel(x, y - TEXT_Y);
+  return SPRITE_PALETTE[0];
+}
+
+static void handleScreenshot() {
+  if (!SCREENSHOT_ENABLED) { handleNotFound(); return; }
+  const SpriteAnim& anim = PET_ANIMS[pet.state];
+  const uint8_t* frame = anim.frames[pet.frame < anim.count ? pet.frame : 0];
+  const uint32_t imgSize = uint32_t(BMP_ROW_BYTES) * SCREEN_H;
+  const uint32_t fileSize = 54 + imgSize;
+
+  uint8_t h[54] = {'B', 'M'};
+  auto le32 = [&](int off, uint32_t v) { for (int i = 0; i < 4; i++) h[off + i] = (v >> (8 * i)) & 0xFF; };
+  le32(2, fileSize);
+  le32(10, 54);         // offset de los pixeles
+  le32(14, 40);         // BITMAPINFOHEADER
+  le32(18, SCREEN_W);
+  le32(22, SCREEN_H);   // positivo = filas de abajo hacia arriba
+  h[26] = 1;            // planos
+  h[28] = 24;           // bits por pixel
+  le32(34, imgSize);
+
+  server.sendHeader("Cache-Control", "no-store");
+  server.setContentLength(fileSize);
+  server.send(200, "image/bmp", "");
+  WiFiClient client = server.client();
+  client.write(h, sizeof(h));
+  static uint8_t buf[BMP_ROW_BYTES * BMP_ROWS_PER_CHUNK];
+  int n = 0;
+  for (int y = SCREEN_H - 1; y >= 0; y--) {
+    uint8_t* p = buf + n * BMP_ROW_BYTES;
+    for (int x = 0; x < SCREEN_W; x++, p += 3) put565(p, screenPixel(x, y, frame));
+    if (++n == BMP_ROWS_PER_CHUNK || y == 0) {
+      if (client.write(buf, n * BMP_ROW_BYTES) == 0) return;  // cliente desconectado
+      n = 0;
+    }
+  }
+}
+
 static void handleNotFound() {
   server.send(404, "application/json", "{\"ok\":false,\"error\":\"no encontrado\"}");
 }
@@ -362,6 +424,7 @@ static void onWifiUp(uint32_t now) {
   if (!serverStarted) {
     server.on("/state", HTTP_ANY, handleState);
     server.on("/health", HTTP_GET, handleHealth);
+    server.on("/screenshot", HTTP_GET, handleScreenshot);
     server.onNotFound(handleNotFound);
 #ifdef OTA_PASS
     otaServer.setup(&server, "/update", "pet", OTA_PASS);

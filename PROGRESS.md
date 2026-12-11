@@ -30,3 +30,15 @@ abra una conexión TCP hacia el PC.
 **Falló y se corrigió**: 401 por falta de cabecera Origin; `verifyRollbackLater` sin `extern "C"`.
 
 **Queda**: /screenshot (siguiente).
+
+## Iteración 2 — GET /screenshot (backlog #2)
+
+**Hecho**: `GET /screenshot` devuelve un BMP 24 bits 172x320 (165174 bytes) reconstruido con fondo
+(`SPRITE_PALETTE[0]`) + frame actual de `PET_ANIMS[pet.state]` x3 + `textSpr.readPixel` (RGB565 nativo). Se envía
+de a 4 filas. Se puede desactivar con `SCREENSHOT_ENABLED`.
+
+**Verificación**: `pio run` sin warnings; subido por OTA (`tools/ota-upload.sh`); capturados los 6 estados
+(~0.31 s cada uno, < 1 s), convertidos a PNG y revisados: colores correctos (sin intercambio de bytes), sprite y texto
+en su lugar. test_states.sh y test_hook.sh: TODO OK.
+
+**Queda**: backlog #3 (pruebas) ya pasa contra el hardware desde la iteración 1; siguiente: recuperación de WiFi.

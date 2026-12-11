@@ -45,7 +45,11 @@ tools/ota-upload.sh <ip>     # compila, sube, espera el reinicio y muestra /heal
 ```bash
 curl "http://<ip>/state?name=working&msg=texto%20opcional"   # GET o POST
 curl "http://<ip>/health"   # estado, msg, ip, uptime, rssi, partition, ota_pending, build
+curl -o pet.bmp "http://<ip>/screenshot"   # captura BMP 172x320 de la pantalla (~0.3 s)
 ```
+
+`/screenshot` reconstruye la imagen (fondo + frame actual del sprite + texto inferior) porque no hay
+framebuffer; mientras se transmite, la animación queda en pausa ~0.3 s.
 
 Estados: `working`, `connecting`, `waiting`, `done`, `idle`, `error`.
 `done` → `idle` a los 2 min sin novedades; `working` → `idle` a los 10 min; `waiting` no expira.
