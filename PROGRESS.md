@@ -213,5 +213,8 @@ hooks de la propia sesión.
 ### Pendiente (para una persona)
 - Configurar los hooks en `%USERPROFILE%\.claude\settings.json` si se quiere usar con la app de escritorio, y
   confirmarlo desde la app (ver README). Opcional: agregar `SessionEnd -> idle` al settings.json de WSL.
-- Confirmar a ojo el brillo atenuado y el LED apagado del modo reposo (verificado solo por /health).
 - Si se quiere, mover el tag `known-good` al último commit (no se tocó).
+
+## Confirmación posterior (usuario, 2026-12-11)
+- Modo reposo confirmado a ojo en el aparato: la pantalla se atenúa y el LED se apaga como se describe.
+- Siguen pendientes de validar: hooks en la app de escritorio y recuperación con el router apagado de verdad.
