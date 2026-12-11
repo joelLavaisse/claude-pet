@@ -80,3 +80,25 @@ tras el fin, por el backoff máximo de 60 s): TODO OK; test_states.sh y test_hoo
 
 **Decisión**: no se bajó BACKOFF_MAX_MS (60 s); ~1 min de demora tras un corte largo es aceptable y evita insistir.
 No se probó un apagado físico del router (no hay acceso): el corte simulado recorre la misma máquina de estados.
+
+## Iteración 5 — Varias sesiones (backlog #5)
+
+**Hecho**
+- Firmware: tabla de 8 sesiones (`session=<id>` en /state, saneado a `[A-Za-z0-9._-]` máx. 40, por defecto
+  `default`, así que la API anterior sigue igual). Se muestra la de mayor prioridad
+  (waiting > error > working > connecting > done > idle; empate: la más reciente). Expiración por sesión
+  (done/working -> idle como antes) y olvido a los 60 min (waiting: 4 h). Tabla llena: se reemplaza la más vieja
+  que no esté en waiting.
+- Los estados de red (conectando, backoff, banner de IP) se superponen y al volver la red se recalcula desde las
+  sesiones; esto reemplaza el "resume" de la iteración 4 (más simple y general).
+- /health suma `session` (la que se ve) y `sessions` (`id`, `state`, `age_ms`). `POST /sessions/clear` borra todas
+  (lo usan las pruebas para empezar limpias).
+- pet-notify.sh: extrae `session_id` del JSON, lo envía y cachea el debounce por sesión (`last-<id>`).
+- Scripts: leen solo el `state` global (ahora hay varios en el JSON); nuevos casos multi-sesión en test_states.sh
+  y test_hook.sh; test_wifi.sh ajustado.
+
+**Verificación**: `pio run` sin warnings; OTA; test_states.sh, test_hook.sh y test_wifi.sh (corte de 45 s,
+recupera `waiting`): TODO OK.
+
+**Decisión**: SessionEnd -> idle se recomienda en el README pero no se agregó a ~/.claude/settings.json (configuración
+personal fuera del repo).

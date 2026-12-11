@@ -12,11 +12,12 @@ trap quiet_hooks_end EXIT
 pass="${PET_OTA_PASS:-$(sed -n 's/^#define OTA_PASS "\(.*\)".*/\1/p' include/secrets.h 2>/dev/null)}"
 [ -n "$pass" ] || { echo "FAIL: falta OTA_PASS"; exit 2; }
 fail=0
-field() { grep -oE "\"$1\" *: *\"?[^\",}]*" | sed -E 's/.*: *"?//'; }
+field() { grep -oE "\"$1\" *: *\"?[^\",}]*" | sed -E 's/.*: *"?//' | head -n 1; }
 
 h=$(curl -s -m 5 "$BASE/health"); [ -n "$h" ] || { echo "FAIL: la mascota no responde"; exit 2; }
 up0=$(echo "$h" | field uptime_ms)
 quiet_hooks_start
+curl -s -o /dev/null -m 5 -X POST "$BASE/sessions/clear"
 curl -s -o /dev/null -m 5 "$BASE/state?name=waiting"
 
 code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -X POST "$BASE/debug/wifi-outage?secs=5")

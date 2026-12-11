@@ -2,8 +2,10 @@
 // Waveshare ESP32-S3-LCD-1.47B
 //
 // API HTTP (puerto 80):
-//   GET|POST /state?name=<working|connecting|waiting|done|idle|error>&msg=<texto>
+//   GET|POST /state?name=<working|connecting|waiting|done|idle|error>&msg=<texto>&session=<id>
+//            (varias sesiones: se muestra la de mayor prioridad; sin session = "default")
 //   GET      /health
+//   POST     /sessions/clear   (olvida todas las sesiones; util para pruebas)
 //   GET      /screenshot  (BMP 24 bits 172x320 de lo que muestra la pantalla)
 //   POST     /debug/wifi-outage?secs=N  (simula un corte de WiFi; misma auth que /update)
 //   GET|POST /update   (OTA por HTTP, basic auth usuario "pet" / OTA_PASS; ver README)
@@ -42,6 +44,11 @@ static constexpr uint32_t WIFI_LOST_GRACE_MS = 15000;
 static constexpr uint32_t BACKOFF_MIN_MS = 5000;
 static constexpr uint32_t BACKOFF_MAX_MS = 60000;
 static constexpr size_t MSG_MAX_BYTES = 64;
+// Sesiones: una sin novedades se libera a los 60 min (las que esperan al usuario, a las 4 h).
+static constexpr int MAX_SESSIONS = 8;
+static constexpr size_t SESSION_ID_MAX = 40;
+static constexpr uint32_t SESSION_TTL_MS = 60UL * 60 * 1000;
+static constexpr uint32_t SESSION_WAITING_TTL_MS = 4UL * 60 * 60 * 1000;
 // Rollback OTA: una imagen nueva se marca valida tras OTA_VALID_AFTER_MS con WiFi y HTTP
 // funcionando. Si se reinicia antes (crash), el bootloader vuelve a la imagen anterior.
 // Si en OTA_GIVE_UP_MS no logro validarse, fuerza el rollback.
@@ -125,11 +132,19 @@ static constexpr uint32_t OUTAGE_MAX_S = 600;
 static uint32_t outageUntil = 0;
 static bool outageActive = false;
 static bool outageStartPending = false;
-// Estado a recuperar tras una reconexion (la red se cae mientras Claude esta en waiting, etc.).
-static bool haveResume = false;
-static PetState resumeState = PET_IDLE;
-static String resumeMsg;
-static uint32_t resumeLastUpdate = 0;
+
+// Una entrada por sesion de Claude Code. La pantalla muestra la de mayor prioridad.
+struct Session {
+  bool used = false;
+  String id;
+  PetState state = PET_IDLE;
+  String msg;
+  uint32_t updatedAt = 0;
+};
+static Session sessions[MAX_SESSIONS];
+static int shownSession = -1;  // indice de la sesion en pantalla (-1 = ninguna)
+// Prioridad por estado (mismo orden que PetState): waiting > error > working > connecting > done > idle.
+static const uint8_t STATE_PRIORITY[PET_STATE_COUNT] = {3, 2, 5, 1, 0, 4};
 
 // ---------------------------------------------------------------- render
 static void drawSpriteFrame(const uint8_t* px) {
@@ -240,7 +255,6 @@ static void setState(PetState s, const String& msg) {
   }
   if (msg != pet.msg) pet.msg = msg;
   pet.redrawText = true;
-  pet.lastUpdate = millis();
   Serial.printf("[pet] estado=%s msg=\"%s\"\n", STATE_NAMES[s], msg.c_str());
 }
 
@@ -254,27 +268,85 @@ static bool parseState(const String& name, PetState& out) {
   return false;
 }
 
+// Red caida, conectando o mostrando la IP: la pantalla es de la red, no de las sesiones.
+static bool netOverride() { return netPhase != NET_UP || pet.ipBanner; }
+
+// Pone en pantalla la sesion de mayor prioridad (empate: la mas reciente); sin sesiones, idle.
+static void refreshDisplay() {
+  int best = -1;
+  for (int i = 0; i < MAX_SESSIONS; i++) {
+    if (!sessions[i].used) continue;
+    if (best < 0) { best = i; continue; }
+    uint8_t pi = STATE_PRIORITY[sessions[i].state], pb = STATE_PRIORITY[sessions[best].state];
+    if (pi > pb || (pi == pb && (int32_t)(sessions[i].updatedAt - sessions[best].updatedAt) > 0)) best = i;
+  }
+  shownSession = best;
+  if (netOverride()) return;
+  PetState st = best >= 0 ? sessions[best].state : PET_IDLE;
+  const String& msg = best >= 0 ? sessions[best].msg : String();
+  if (st != pet.state || msg != pet.msg) setState(st, msg);
+}
+
+// Deja solo [A-Za-z0-9._-], max SESSION_ID_MAX; vacio = "default".
+static String sanitizeSessionId(const String& in) {
+  String o;
+  for (size_t i = 0; i < in.length() && o.length() < SESSION_ID_MAX; i++) {
+    char c = in[i];
+    if (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.') o += c;
+  }
+  return o.length() ? o : String("default");
+}
+
+static Session& sessionFor(const String& id) {
+  int freeSlot = -1;
+  for (int i = 0; i < MAX_SESSIONS; i++) {
+    if (sessions[i].used && sessions[i].id == id) return sessions[i];
+    if (!sessions[i].used && freeSlot < 0) freeSlot = i;
+  }
+  if (freeSlot < 0) {  // lleno: reemplaza la mas vieja, mejor si no esta esperando al usuario
+    uint32_t now = millis();
+    for (int pass = 0; pass < 2 && freeSlot < 0; pass++) {
+      uint32_t oldest = 0;
+      for (int i = 0; i < MAX_SESSIONS; i++) {
+        if (pass == 0 && sessions[i].state == PET_WAITING) continue;
+        uint32_t age = now - sessions[i].updatedAt;
+        if (freeSlot < 0 || age > oldest) { freeSlot = i; oldest = age; }
+      }
+    }
+  }
+  Session& ses = sessions[freeSlot];
+  ses = Session();
+  ses.used = true;
+  ses.id = id;
+  return ses;
+}
+
 static void stateTimers(uint32_t now) {
   if (pet.ipBanner && (int32_t)(now - pet.ipBannerUntil) >= 0) {
     pet.ipBanner = false;
-    if (haveResume) {  // reconexion: volver al estado previo al corte, con su antiguedad real
-      haveResume = false;
-      setState(resumeState, resumeMsg);
-      pet.lastUpdate = resumeLastUpdate;
-    } else {
-      setState(PET_IDLE, "");
-    }
+    refreshDisplay();
     return;
   }
-  // lastUpdate puede ser posterior a `now` si un request llego en esta vuelta del loop;
-  // en ese caso no hay nada que expirar (evita el underflow de uint32_t).
-  int32_t since = static_cast<int32_t>(now - pet.lastUpdate);
-  if (since < 0) return;
-  if (pet.state == PET_DONE && !pet.ipBanner && since >= (int32_t)DONE_TO_IDLE_MS) {
-    setState(PET_IDLE, "");
-  } else if (pet.state == PET_WORKING && since >= (int32_t)WORKING_TO_IDLE_MS) {
-    setState(PET_IDLE, "");
+  bool changed = false;
+  for (int i = 0; i < MAX_SESSIONS; i++) {
+    Session& ses = sessions[i];
+    if (!ses.used) continue;
+    // updatedAt puede ser posterior a `now` si un request llego en esta vuelta del loop.
+    int32_t age = static_cast<int32_t>(now - ses.updatedAt);
+    if (age < 0) continue;
+    if ((ses.state == PET_DONE && age >= (int32_t)DONE_TO_IDLE_MS) ||
+        (ses.state == PET_WORKING && age >= (int32_t)WORKING_TO_IDLE_MS)) {
+      ses.state = PET_IDLE;
+      ses.msg = "";
+      changed = true;
+    }
+    uint32_t ttl = ses.state == PET_WAITING ? SESSION_WAITING_TTL_MS : SESSION_TTL_MS;
+    if ((uint32_t)age >= ttl) {
+      ses.used = false;
+      changed = true;
+    }
   }
+  if (changed) refreshDisplay();
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -330,6 +402,17 @@ static String stateJson() {
   j += ",\"partition\":\"" + String(part ? part->label : "?") + "\"";
   j += ",\"ota_pending\":" + String(otaPendingVerify ? "true" : "false");
   j += ",\"build\":\"" __DATE__ " " __TIME__ "\"";
+  j += ",\"session\":\"" + (shownSession >= 0 ? sessions[shownSession].id : String()) + "\"";
+  j += ",\"sessions\":[";
+  bool first = true;
+  for (int i = 0; i < MAX_SESSIONS; i++) {
+    if (!sessions[i].used) continue;
+    j += first ? "{" : ",{";
+    first = false;
+    j += "\"id\":\"" + sessions[i].id + "\",\"state\":\"" + STATE_NAMES[sessions[i].state] + "\"";
+    j += ",\"age_ms\":" + String(millis() - sessions[i].updatedAt) + "}";
+  }
+  j += "]";
   j += "}";
   return j;
 }
@@ -341,9 +424,19 @@ static void handleState() {
                 "{\"ok\":false,\"error\":\"name debe ser working|connecting|waiting|done|idle|error\"}");
     return;
   }
+  Session& ses = sessionFor(sanitizeSessionId(server.arg("session")));
+  ses.state = s;
+  ses.msg = server.hasArg("msg") ? sanitizeMsg(server.arg("msg")) : String();
+  ses.updatedAt = millis();
+  pet.lastUpdate = ses.updatedAt;
   pet.ipBanner = false;
-  haveResume = false;  // hay informacion mas nueva que la guardada antes del corte
-  setState(s, server.hasArg("msg") ? sanitizeMsg(server.arg("msg")) : String());
+  refreshDisplay();
+  server.send(200, "application/json", "{\"ok\":true," + stateJson().substring(1));
+}
+
+static void handleSessionsClear() {
+  for (int i = 0; i < MAX_SESSIONS; i++) sessions[i].used = false;
+  refreshDisplay();
   server.send(200, "application/json", "{\"ok\":true," + stateJson().substring(1));
 }
 
@@ -448,6 +541,7 @@ static void onWifiUp(uint32_t now) {
     server.on("/state", HTTP_ANY, handleState);
     server.on("/health", HTTP_GET, handleHealth);
     server.on("/screenshot", HTTP_GET, handleScreenshot);
+    server.on("/sessions/clear", HTTP_POST, handleSessionsClear);
     server.on("/debug/wifi-outage", HTTP_POST, handleWifiOutage);
     server.onNotFound(handleNotFound);
 #ifdef OTA_PASS
@@ -526,12 +620,6 @@ static void netTick(uint32_t now) {
         wifiLostAt = now ? now : 1;
         Serial.println("[wifi] conexion perdida");
       } else if (now - wifiLostAt >= WIFI_LOST_GRACE_MS) {
-        if (!pet.ipBanner) {
-          haveResume = true;
-          resumeState = pet.state;
-          resumeMsg = pet.msg;
-          resumeLastUpdate = pet.lastUpdate;
-        }
         wifiStartAttempt(now);
       }
       break;

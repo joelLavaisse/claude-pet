@@ -43,7 +43,7 @@ tools/ota-upload.sh <ip>     # compila, sube, espera el reinicio y muestra /heal
 ### API (puerto 80)
 
 ```bash
-curl "http://<ip>/state?name=working&msg=texto%20opcional"   # GET o POST
+curl "http://<ip>/state?name=working&msg=texto%20opcional&session=abc"   # GET o POST; session opcional
 curl "http://<ip>/health"   # estado, msg, ip, uptime, rssi, partition, ota_pending, build
 curl -o pet.bmp "http://<ip>/screenshot"   # captura BMP 172x320 de la pantalla (~0.3 s)
 ```
@@ -53,6 +53,12 @@ framebuffer; mientras se transmite, la animación queda en pausa ~0.3 s.
 
 Estados: `working`, `connecting`, `waiting`, `done`, `idle`, `error`.
 `done` → `idle` a los 2 min sin novedades; `working` → `idle` a los 10 min; `waiting` no expira.
+
+**Varias sesiones**: cada cliente puede mandar `session=<id>` (solo `[A-Za-z0-9._-]`, máx. 40; sin él se usa
+`default`). La mascota guarda hasta 8 sesiones y muestra la de mayor prioridad:
+`waiting` > `error` > `working` > `connecting` > `done` > `idle` (empate: la más reciente). Los tiempos de
+arriba corren por sesión; una sesión sin novedades se olvida a los 60 min (si está en `waiting`, a las 4 h).
+`/health` lista las sesiones (`sessions`) y cuál se muestra (`session`); `POST /sessions/clear` las borra todas.
 mDNS: `pet.local` (desde WSL no resuelve; usar la IP).
 
 | Estado | Texto | LED |
@@ -87,8 +93,12 @@ Configuración en `~/.claude/settings.json` (nivel usuario):
 | `PermissionRequest`, `Notification` (matcher `permission_prompt\|elicitation_dialog`) | waiting |
 | `Stop` | done |
 | `StopFailure` | error |
+| `SessionEnd` (recomendado) | idle |
 
-Más `"env": { "PET_URL": "<ip>" }`. El script manda `waiting` (no `working`) en el `PreToolUse`
+Más `"env": { "PET_URL": "<ip>" }`. El script toma el `session_id` del JSON que Claude Code le pasa por stdin,
+así que con varias terminales abiertas a la vez la mascota muestra la que más importa (si una espera tu
+respuesta, se ve "te necesito" aunque otra esté trabajando). `SessionEnd → idle` evita que una sesión cerrada
+mientras esperaba siga mostrando "te necesito" (se olvidaría sola a las 4 h). El script manda `waiting` (no `working`) en el `PreToolUse`
 de `AskUserQuestion`, para que la mascota cambie apenas aparece una pregunta; `PermissionRequest`
 hace lo mismo con los permisos. `Notification` queda como respaldo: llega varios segundos tarde. `PostToolUse` saca a la mascota de `waiting` cuando aprobás
 un permiso. `Notification` no incluye `idle_prompt` para que "listo" no pase a "te necesito"

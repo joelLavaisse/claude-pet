@@ -13,7 +13,7 @@ export XDG_CACHE_HOME="$CACHE"
 trap 'rm -rf "$CACHE" "${CACHE2:-}"; quiet_hooks_end' EXIT
 fail=0
 
-current() { curl -s -m 5 "http://$HOST/health" | grep -oE '"state" *: *"[a-z]+"' | cut -d'"' -f4; }
+current() { curl -s -m 5 "http://$HOST/health" | grep -oE '"state" *: *"[a-z]+"' | head -n 1 | cut -d'"' -f4; }
 check() {  # descripción, estado esperado
   got=$(current)
   if [ "$got" = "$2" ]; then echo "ok    $1 -> $got"; else echo "FAIL  $1: esperado $2, obtuve '${got:-nada}'"; fail=1; fi
@@ -21,6 +21,8 @@ check() {  # descripción, estado esperado
 
 [ -x "$HOOK" ] || { echo "FAIL: $HOOK no existe o no es ejecutable"; exit 2; }
 [ -n "$(current)" ] || { echo "FAIL: la mascota no responde en $HOST"; exit 2; }
+
+curl -s -o /dev/null -m 5 -X POST "http://$HOST/sessions/clear"
 
 # 1. Estados simples
 for s in done idle error waiting working; do
@@ -40,7 +42,20 @@ curl -s -o /dev/null -m 5 "http://$HOST/state?name=done"
 "$HOOK" working </dev/null; sleep 0.3
 check "debounce de working" done
 
-# 4. Mascota inalcanzable: sale con 0 rápido y no imprime nada
+# 4. Varias sesiones: el hook envía session_id y el debounce es por sesión
+curl -s -o /dev/null -m 5 -X POST "http://$HOST/sessions/clear"
+ev() { printf '{"session_id":"%s","hook_event_name":"%s","tool_name":"%s"}' "$1" "$2" "${3:-}"; }
+ev hook-s1 PreToolUse AskUserQuestion | "$HOOK" working; sleep 0.3
+ev hook-s2 PreToolUse Bash | "$HOOK" working; sleep 0.3
+check "s1 pregunta + s2 trabaja" waiting
+ev hook-s1 Stop | "$HOOK" done; sleep 0.3
+check "s1 terminó, s2 sigue" working
+ev hook-s3 PreToolUse Bash | "$HOOK" working; sleep 0.3   # s2 envió working recién: s3 no debe frenarse
+ids=$(curl -s -m 5 "http://$HOST/health" | grep -oE '"id" *: *"hook-s[0-9]"' | wc -l | tr -d ' ')
+[ "$ids" = 3 ] && echo "ok    3 sesiones (debounce por sesión)" || { echo "FAIL  se esperaban 3 sesiones, hay $ids"; fail=1; }
+curl -s -o /dev/null -m 5 -X POST "http://$HOST/sessions/clear"
+
+# 5. Mascota inalcanzable: sale con 0 rápido y no imprime nada
 CACHE2="$(mktemp -d)"
 SECONDS=0
 out=$(PET_URL="127.0.0.1:9" XDG_CACHE_HOME="$CACHE2" "$HOOK" done </dev/null 2>&1); rc=$?

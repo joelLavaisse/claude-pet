@@ -2,7 +2,9 @@
 # Recorre los 6 estados de la mascota y comprueba que /health los refleja.
 # Uso: tools/test_states.sh [ip-o-host]     (por defecto $PET_HOST o pet.local)
 # API: GET|POST /state?name=<estado>&msg=<texto>
-#      GET /health -> {"state","msg","ip","since_update_ms","uptime_ms","rssi","partition","ota_pending","build"}
+#      GET /health -> {"state","msg","ip","since_update_ms","uptime_ms","rssi","partition","ota_pending","build",
+#                      "session","sessions":[{"id","state","age_ms"}]}
+#      POST /sessions/clear
 #      GET /screenshot -> BMP 24 bits 172x320;  POST /update (OTA, basic auth)
 
 set -u
@@ -15,6 +17,7 @@ quiet_hooks_start
 STATES=(working connecting waiting done idle error)
 fail=0
 
+top_state() { grep -oE '"state" *: *"[a-z]+"' | head -n 1 | cut -d'"' -f4; }  # el primero es el global
 get_uptime() { curl -s -m 5 "$BASE/health" | grep -oE '"uptime_ms" *: *[0-9]+' | grep -oE '[0-9]+$'; }
 
 code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$BASE/health")
@@ -23,6 +26,7 @@ if [ "$code" != "200" ]; then
   exit 2
 fi
 uptime_before=$(get_uptime)
+curl -s -o /dev/null -m 5 -X POST "$BASE/sessions/clear"   # empezar sin sesiones de otros clientes
 
 for s in "${STATES[@]}"; do
   code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$BASE/state?name=$s&msg=test")
@@ -31,7 +35,7 @@ for s in "${STATES[@]}"; do
   fi
   sleep 1
   body=$(curl -s -m 5 "$BASE/health")
-  if echo "$body" | grep -qE "\"state\" *: *\"$s\""; then
+  if [ "$(echo "$body" | top_state)" = "$s" ]; then
     echo "ok    $s"
   else
     echo "FAIL  /health no refleja '$s': $body"; fail=1
@@ -59,10 +63,27 @@ fi
 # /health trae todos los campos documentados
 body=$(curl -s -m 5 "$BASE/health")
 missing=""
-for k in state msg ip since_update_ms uptime_ms rssi partition ota_pending build; do
+for k in state msg ip since_update_ms uptime_ms rssi partition ota_pending build session sessions; do
   echo "$body" | grep -q "\"$k\"" || missing="$missing $k"
 done
 if [ -z "$missing" ]; then echo "ok    /health con todos los campos"; else echo "FAIL  /health sin:$missing"; fail=1; fi
+
+# Varias sesiones: se muestra la de mayor prioridad
+curl -s -o /dev/null -m 5 -X POST "$BASE/sessions/clear"
+setst() { curl -s -o /dev/null -m 5 -G --data-urlencode "name=$1" --data-urlencode "session=$2" "$BASE/state"; }
+expect() {  # descripción, estado esperado, sesión esperada
+  b=$(curl -s -m 5 "$BASE/health"); st=$(echo "$b" | top_state)
+  ses=$(echo "$b" | grep -oE '"session" *: *"[^"]*"' | cut -d'"' -f4)
+  if [ "$st" = "$2" ] && [ "$ses" = "$3" ]; then echo "ok    $1 -> $st ($ses)"; else echo "FAIL  $1: esperado $2 ($3), obtuve $st ($ses)"; fail=1; fi
+}
+setst waiting test-a; setst working test-b; expect "A waiting + B working" waiting test-a
+setst error test-b;                       expect "waiting gana a error" waiting test-a
+setst idle test-a;                        expect "A idle, B error" error test-b
+setst done test-b;                        expect "A idle, B done" done test-b
+setst working 'raro <x>/y';               expect "id saneado" working raroxy
+n=$(curl -s -m 5 "$BASE/health" | grep -oE '"id" *:' | wc -l | tr -d ' ')
+[ "$n" = 3 ] && echo "ok    3 sesiones listadas" || { echo "FAIL  se esperaban 3 sesiones, hay $n"; fail=1; }
+curl -s -o /dev/null -m 5 -X POST "$BASE/sessions/clear"; expect "sessions/clear" idle ""
 
 # /screenshot: BMP de 172x320 24 bits, rápido
 tmp=$(mktemp)
