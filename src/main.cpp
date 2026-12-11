@@ -4,11 +4,15 @@
 // API HTTP (puerto 80):
 //   GET|POST /state?name=<working|connecting|waiting|done|idle|error>&msg=<texto>
 //   GET      /health
+//   GET|POST /update   (OTA por HTTP, basic auth usuario "pet" / OTA_PASS; ver README)
 
 #include <Arduino.h>
 #include <ESPmDNS.h>
+#include <HTTPUpdateServer.h>
+#include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_ota_ops.h>
 
 #include "lgfx_config.h"
 #include "secrets.h"
@@ -36,6 +40,11 @@ static constexpr uint32_t WIFI_LOST_GRACE_MS = 15000;
 static constexpr uint32_t BACKOFF_MIN_MS = 5000;
 static constexpr uint32_t BACKOFF_MAX_MS = 60000;
 static constexpr size_t MSG_MAX_BYTES = 64;
+// Rollback OTA: una imagen nueva se marca valida tras OTA_VALID_AFTER_MS con WiFi y HTTP
+// funcionando. Si se reinicia antes (crash), el bootloader vuelve a la imagen anterior.
+// Si en OTA_GIVE_UP_MS no logro validarse, fuerza el rollback.
+static constexpr uint32_t OTA_VALID_AFTER_MS = 30000;
+static constexpr uint32_t OTA_GIVE_UP_MS = 5UL * 60 * 1000;
 
 static const char* const STATE_NAMES[PET_STATE_COUNT] = {
     "working", "connecting", "waiting", "done", "idle", "error"};
@@ -78,6 +87,10 @@ static const LedStyle LED_STYLES[PET_STATE_COUNT] = {
 static LGFX lcd;
 static LGFX_Sprite textSpr(&lcd);
 static WebServer server(80);
+#ifdef OTA_PASS
+static HTTPUpdateServer otaServer;
+#endif
+static bool otaPendingVerify = false;  // imagen recien flasheada por OTA, aun sin validar
 
 static uint16_t palSwapped[SPRITE_PALETTE_SIZE];  // paleta con bytes en orden del panel
 static uint16_t lineBuf[SPR_W * SCALE];           // 168 x 3 px: una fila del sprite escalada
@@ -295,6 +308,10 @@ static String stateJson() {
   j += ",\"since_update_ms\":" + String(millis() - pet.lastUpdate);
   j += ",\"uptime_ms\":" + String(millis());
   j += ",\"rssi\":" + String(WiFi.RSSI());
+  const esp_partition_t* part = esp_ota_get_running_partition();
+  j += ",\"partition\":\"" + String(part ? part->label : "?") + "\"";
+  j += ",\"ota_pending\":" + String(otaPendingVerify ? "true" : "false");
+  j += ",\"build\":\"" __DATE__ " " __TIME__ "\"";
   j += "}";
   return j;
 }
@@ -346,6 +363,9 @@ static void onWifiUp(uint32_t now) {
     server.on("/state", HTTP_ANY, handleState);
     server.on("/health", HTTP_GET, handleHealth);
     server.onNotFound(handleNotFound);
+#ifdef OTA_PASS
+    otaServer.setup(&server, "/update", "pet", OTA_PASS);
+#endif
     server.begin();
     serverStarted = true;
   }
@@ -396,6 +416,43 @@ static void netTick(uint32_t now) {
   }
 }
 
+// ---------------------------------------------------------------- OTA
+// El core llama a esto en el arranque: true = validar la imagen OTA mas tarde (otaTick).
+// extern "C": el core lo declara débil en un archivo .c; sin esto no se reemplaza.
+extern "C" bool verifyRollbackLater() { return true; }
+
+static void otaInit() {
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  esp_ota_img_states_t st;
+  otaPendingVerify = running && esp_ota_get_state_partition(running, &st) == ESP_OK &&
+                     st == ESP_OTA_IMG_PENDING_VERIFY;
+  // Progreso en pantalla mientras se recibe la imagen (el loop queda bloqueado en la subida).
+  Update.onProgress([](size_t done, size_t total) {
+    static uint32_t lastDraw = 0;
+    uint32_t now = millis();
+    if (now - lastDraw < 250) return;
+    lastDraw = now;
+    String t = "actualizando " + String(done / 1024) + " KB";
+    drawText(t, STATE_COLOR[PET_CONNECTING]);
+    pet.redrawText = true;  // al terminar (o fallar) se vuelve a dibujar el texto del estado
+  });
+}
+
+static void otaTick(uint32_t now) {
+  if (!otaPendingVerify) return;
+#ifdef OTA_TEST_CRASH  // solo para probar el rollback: reinicia antes de validarse
+  if (now > 8000) ESP.restart();
+#endif
+  if (netPhase == NET_UP && serverStarted && now >= OTA_VALID_AFTER_MS) {
+    esp_ota_mark_app_valid_cancel_rollback();
+    otaPendingVerify = false;
+    Serial.println("[ota] imagen validada");
+  } else if (now >= OTA_GIVE_UP_MS) {
+    Serial.println("[ota] imagen sin validar: rollback");
+    esp_ota_mark_app_invalid_rollback_and_reboot();
+  }
+}
+
 // ---------------------------------------------------------------- setup/loop
 void setup() {
   Serial.begin(115200);
@@ -416,6 +473,8 @@ void setup() {
   textSpr.setFont(&fonts::efontJA_16);
   textSpr.setTextDatum(middle_center);
 
+  otaInit();
+
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("pet");
   WiFi.setSleep(false);  // menor latencia en las peticiones HTTP
@@ -428,6 +487,7 @@ void loop() {
   netTick(now);
   if (serverStarted) server.handleClient();
   stateTimers(now);
+  otaTick(now);
   renderTick(now);
   ledTick(now);
   delay(1);  // cede CPU a las tareas de WiFi; no afecta los tiempos de animacion

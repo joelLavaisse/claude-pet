@@ -22,11 +22,29 @@ pio device monitor
 
 Desde WSL la placa se expone con `usbipd attach --wsl --busid <BUSID>` (en PowerShell).
 
+### Actualizar por WiFi (OTA)
+
+Con `OTA_PASS` definido en `include/secrets.h`, el firmware acepta imágenes nuevas en `POST /update`
+(basic auth, usuario `pet`). Hace falta flashear una vez por USB; después:
+
+```bash
+tools/ota-upload.sh <ip>     # compila, sube, espera el reinicio y muestra /health
+```
+
+- Se alternan las particiones `app0`/`app1` (`/health` → `partition`).
+- **Rollback automático**: una imagen nueva queda `ota_pending: true` hasta pasar 30 s con WiFi y
+  HTTP funcionando. Si se reinicia antes (crash), el bootloader vuelve sola a la imagen anterior;
+  si en 5 min no logra validarse, fuerza el rollback.
+- Se usa OTA por HTTP y no ArduinoOTA/espota porque espota necesita que la placa se conecte de vuelta
+  al PC, y eso no funciona desde WSL en modo NAT.
+- La contraseña viaja en claro (basic auth sobre HTTP): pensado solo para la red local.
+- El USB (`pio run -t upload`) sigue funcionando como respaldo.
+
 ### API (puerto 80)
 
 ```bash
 curl "http://<ip>/state?name=working&msg=texto%20opcional"   # GET o POST
-curl "http://<ip>/health"
+curl "http://<ip>/health"   # estado, msg, ip, uptime, rssi, partition, ota_pending, build
 ```
 
 Estados: `working`, `connecting`, `waiting`, `done`, `idle`, `error`.
