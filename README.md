@@ -157,13 +157,27 @@ Sin `PET_URL` el script no hace nada.
 
 ### App de escritorio / Claude Code en Windows
 
-La app de escritorio y Claude Code nativo de Windows leen `%USERPROFILE%\.claude\settings.json`, **no** el de
-WSL, así que necesitan su propia configuración. El script funciona tal cual en Git Bash de Windows (probado:
-sale con 0 en ~1 s y la mascota registra la sesión):
+La pestaña **Code** de la app de escritorio y Claude Code nativo de Windows leen
+`%USERPROFILE%\.claude\settings.json`, **no** el de WSL, así que necesitan su propia configuración. Probado con la
+pestaña Code de la app (2026-12-11). El **chat** normal de la app no es Claude Code y no tiene hooks: no mueve la
+mascota.
 
-1. Copiar `hooks/pet-notify.sh` a `%USERPROFILE%\.claude\pet-notify.sh`.
-2. En `%USERPROFILE%\.claude\settings.json`, el mismo bloque de arriba con
-   `"command": "bash ~/.claude/pet-notify.sh <estado>"`.
+1. Instalar [Git for Windows](https://git-scm.com/download/win) (trae Git Bash).
+2. Copiar `hooks/pet-notify.sh` a `%USERPROFILE%\.claude\pet-notify.sh`.
+3. En `%USERPROFILE%\.claude\settings.json`, el mismo bloque de arriba (con `env.PET_URL`) pero con rutas
+   absolutas y la ruta completa de Git Bash (cambiar `<usuario>`):
+
+   ```json
+   "command": "C:/PROGRA~1/Git/bin/bash.exe C:/Users/<usuario>/.claude/pet-notify.sh working"
+   ```
+
+   No usar `bash ~/.claude/pet-notify.sh`: en Windows `bash` suele resolver a `C:\Windows\System32\bash.exe`, que
+   es el lanzador de **WSL**; ahí `~` es el home de Linux, el script no existe y el hook falla en silencio.
+   `C:/PROGRA~1/...` (nombre corto de `C:\Program Files`, sin espacios) funciona igual si el hook lo lanza cmd,
+   PowerShell o Git Bash; si no existe en tu equipo, verlo con `dir /x C:\`.
+4. Reiniciar la app (cerrarla también desde la bandeja) y abrir una sesión nueva en la pestaña Code.
+
+Para comprobar que el hook corre: con cada `working` el script escribe `%USERPROFILE%\.cache\pet-notify\last-<sesión>`.
 
 ## Herramientas y pruebas
 
@@ -186,7 +200,7 @@ mascota en `idle`.
 |---|---|
 | Cuenta regresiva "reintento en Ns" en rojo | no conecta al WiFi: SSID/password en `secrets.h`, red de 2.4 GHz, señal. Reintenta sola |
 | La mascota no cambia con Claude Code | `PET_URL` en el `env` de settings.json; `curl http://<ip>/health` desde la misma máquina; que el script sea ejecutable. Si la mascota estuvo caída, el hook no intenta por 60 s: borrar `~/.cache/pet-notify/down` |
-| La app de escritorio no la mueve | configura los hooks en el settings.json de **Windows** (ver arriba) |
+| La app de escritorio no la mueve | solo la pestaña Code tiene hooks (el chat no). Hooks en el settings.json de **Windows** con la ruta completa de Git Bash (ver arriba); si no aparece `%USERPROFILE%\.cache\pet-notify\last-*`, el hook no se está ejecutando |
 | Queda en "te necesito" | otra sesión está esperando: ver `sessions` en `/health`. `curl -X POST http://<ip>/sessions/clear` la limpia |
 | `ota-upload.sh`: "rechazó la imagen" / 401 | `OTA_PASS` de `secrets.h` distinto del que tiene el firmware en ejecución: flashear una vez por USB |
 | Tras una OTA volvió el build anterior | la imagen nueva se reinició antes de validarse (30 s): rollback. Ver `reset_reason` y probar por USB con `pio device monitor` |
@@ -197,7 +211,5 @@ mascota en `idle`.
 
 ## Pendiente
 
-- **App de escritorio**: configuración documentada arriba; falta confirmarla desde la app misma (el script se
-  probó en Git Bash de Windows, no dentro de la app). Las conversaciones de chat de la app (no Claude Code) no
-  tienen hooks.
+- **Router apagado de verdad**: la reconexión se probó con un corte simulado (`tools/test_wifi.sh`), no apagando el router.
 - **Transiciones animadas** entre estados: requerirían un framebuffer en PSRAM y rehacer el render.

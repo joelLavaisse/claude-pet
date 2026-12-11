@@ -218,3 +218,12 @@ hooks de la propia sesión.
 ## Confirmación posterior (usuario, 2026-12-11)
 - Modo reposo confirmado a ojo en el aparato: la pantalla se atenúa y el LED se apaga como se describe.
 - Siguen pendientes de validar: hooks en la app de escritorio y recuperación con el router apagado de verdad.
+
+## Cierre de la versión 1.0 (2026-12-11)
+- Hooks en la app de escritorio (pestaña Code) confirmados por el usuario. Problema encontrado en el camino: en
+  Windows `bash` resolvía al lanzador de WSL (`System32\bash.exe`), donde el script no existe; se cambió el comando
+  a la ruta completa de Git Bash (`C:/PROGRA~1/Git/bin/bash.exe`), probado desde Git Bash, cmd y PowerShell.
+  README corregido. El chat normal de la app no tiene hooks (se descartó por ahora un servidor MCP para él).
+- Sigue pendiente: recuperación con el router apagado de verdad.
+- Versión publicada en master con el tag `v1.0`; `known-good` movido al mismo commit. Las próximas iteraciones
+  siguen en la rama `loop/v2`.
